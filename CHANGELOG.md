@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.2
+
+- First person with R3: click the right stick while walking to switch between third and first person.
+- While you aim, R3 goes round third person, down the sights or scope, and first person with the gun lower.
+- In first person the gun doesn't fire when a wall is right in front of you.
+
 ## 1.3.2
 
 First public version.

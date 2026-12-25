@@ -636,3 +636,79 @@ start(); run(12); check(has("slowest scripts: other 25.0 ms (average 1.00), quic
 start(); run(5); check(not has("slow:"), "no word about speed while all is quick"); W.slow = "PLAYER::GET_PLAYERS_LAST_VEHICLE"; body(J); run(3); you(777); run(10); local s = 0; for _, l in log do if string.find(l, "slow: clothes", 1, true) then s += 1 end end; check(s == 1, "a slow part is named in the log, once in a while")
 start(); W.broken = "WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"; run(5); local f = 0; for _, l in log do if string.find(l, "turned off", 1, true) then f += 1 end end
 check(f == 1, "a failing gun call turns the trunk part off once"); W.known = { [501] = true }; body(J); body(L); run(3); you(777); run(8); check(wears(L) == 504, "and leaves clothes working")
+
+-- first person: R3 while aiming. W.up: the game's own raised sights, which every click it sees turns round
+local RAISE = "INPUT_ACCURATE_AIM"
+N["PLAYER::IS_PLAYER_FREE_AIMING"] = { "i32->b", function() return W.aim == true and not W.letgo end }
+N["CAMERA::_IS_IN_FULL_FIRST_PERSON_MODE"] = { "->b", function() return W.fp == true or (W.up == true and W.glass == true) end }
+N["CAMERA::_SET_VIEW_MODE_FIRST_PERSON"] = { "b->", function(v) table.insert(sent, if v then "first" else "third"); W.fp = v end }
+N["PAD::DISABLE_CONTROL_ACTION"] = { "i32,u32,b->", function(g, h, x) assert(g == 0 and (h == RAISE or h == "INPUT_ATTACK") and x == true, "only the sights, and the trigger are blocked"); if h == RAISE then W.block = true else W.safe = (W.safe or 0) + 1 end end }
+-- a wall is a plane at y = W.wall (you look along +y from the middle of the world)
+N["CAMERA::GET_FINAL_RENDERED_CAM_COORD"] = { "->v3", function() return W.lean or 0.1, W.head or 0.2, 1.6 end }
+N["CAMERA::GET_FINAL_RENDERED_CAM_ROT"] = { "i32->v3", function(o) assert(o == 2); return W.pitch or 0, 0, W.yaw or 0 end }
+N["PAD::SET_CONTROL_VALUE_NEXT_FRAME"] = { "i32,u32,f32->b", function(g, h, v) assert(g == 0 and h == RAISE and v == 1); W.sim = true; W.pulses = (W.pulses or 0) + 1; return true end }
+N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"] = { "v3,v3,i32,h,i32->i32", function(a, b, flags, ped, options)
+    assert(flags == -1 and ped == ME and options == 7); W.probes = (W.probes or 0) + 1
+    local f = function(v, i) return string.unpack("<f", v, i * 4 + 1) end
+    local x, y, y2 = f(a, 0), f(a, 1), f(b, 1); W.from = x
+    W.struck = W.wall ~= nil and y <= W.wall and y2 >= W.wall and (W.corner == nil or x < W.corner); return 77 end }
+N["SHAPETEST::GET_SHAPE_TEST_RESULT"] = { "i32,buf,buf,buf,buf,b->i32", function(id, hit, _, _, what)
+    assert(id == 77); buffer.writeu8(hit, 0, if W.struck then 1 else 0); if W.struck and W.thing then buffer.writeu32(what, 0, W.thing) end; return 2 end }
+local old_item, old_child = N["INVENTORY::INVENTORY_GET_INVENTORY_ITEM"], N["INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD"]
+-- a frame: the game reads the pad `late` frames after the mod does; a block counts for the next look of the game
+local function frames(n, late) for _ = 1, n do
+    local held = W.buttons.R3 == true and not (W.chord and W.buttons.L3 == true); W.trail = W.trail or {}; table.insert(W.trail, 1, held); W.trail[8] = nil
+    W.letgo = W.noaim; W.noaim = nil
+    local pad = W.trail[(late or 0) + 1] == true and not W.block; W.block = nil
+    local sees = W.aim == true and not W.letgo and pad
+    if sees and not W.saw then W.want = not W.want end; W.saw = pad; W.actions = { [RAISE] = sees }
+    if not W.aim or W.letgo then W.want = false end; W.up = W.want
+    tick(1 / 60) end end
+local function r3(late, long) W.buttons.R3 = true; frames(long or 6, late); W.buttons.R3 = nil; frames(50, late) end
+local function view() return (if W.fp or (W.up and W.glass) then "first" else "third") .. (if W.up then " sights" else "") end
+local function camera(set) start(); store.trunk, store.guns, store.clothes = nil, nil, nil; store.first = true; start("keep settings"); store.first = true; W.aim = true; P[ME].hand = 21; W.fit = 0x5BAF210B; for k, v in set or {} do W[k] = v end
+  W.glass = W.fit ~= 0x5BAF210B and not W.loose
+  N["INVENTORY::INVENTORY_GET_INVENTORY_ITEM"] = { old_item[1], function(_, _, b) rec(b, 21, 1, 0, 0, 1); return true end }
+  -- the gun holds its base part, the base part holds one more
+  N["INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD"] = { old_child[1], function(_, g, i, b) local n = buffer.readu8(g, 0); rec(b, n + 60, if n == 21 then 2 else W.fit, n, 0, if n == 21 then 1 else 0); buffer.writeu8(b, 0x28, if n ~= 21 and W.loose then 0 else 1); return true end }; frames(30) end
+for what, fit in { ["iron sights"] = 0x5BAF210B, ["a holo"] = 0x06F68DE5, ["a 2x scope"] = 0x9D4BE927 } do for late = 0, 3 do for _, long in { 3, 6, 25 } do
+  camera({ fit = fit }); local seen = {}; for _ = 1, 7 do r3(late, long); table.insert(seen, view()) end
+  check(table.concat(seen, ", ") == "first sights, first, third, first sights, first, third, first sights", string.format("R3 with %s: sights, first person, third person, and round again (%d frames late, held %d)", what, late, long)) end end end
+for _, fit in { 0x5BAF210B, 0x06F68DE5 } do camera({ fit = fit }); r3(); W.aim = false; frames(60); check(view() == "third", "R3: you stop aiming with the sights up: third person"); W.aim = true; frames(30); r3(); r3(); check(view() == "first", "R3: and the round starts at the start")
+  W.aim = false; frames(120); check(view() == "first", "R3: first person stays when you stop aiming"); W.aim = true; frames(60); check(view() == "first", "R3: and when you aim again"); r3(); check(view() == "third", "R3: until the next click"); r3(); r3(); W.aim = false; frames(60); r3(); check(view() == "third", "R3: which also works without aiming") end
+camera(); W.aim = false; frames(30); r3(); check(view() == "first", "a click while walking: first person"); r3(); check(view() == "third", "and back")
+r3(0, 60); check(view() == "third", "held: look behind, as the game has it"); r3(); r3(0, 60); check(view() == "first", "held in first person: the view stays"); W.aim = true; frames(30); check(view() == "first", "then you aim: gun lower"); r3(); check(view() == "third", "a click: third person"); r3(); check(view() == "first sights", "and the round goes on")
+for _, first in { "L3", "R3" } do for _, from in { 0, 1 } do camera(); W.aim = false; frames(30); if from == 1 then r3() end; local v = view(); W.buttons[first] = true; frames(3); W.buttons.L3 = true; W.buttons.R3 = true; frames(5); W.buttons.L3 = nil; W.buttons.R3 = nil; frames(40); check(view() == v, "Focus while walking keeps the view (" .. first .. ", " .. v .. ")") end end
+camera(); W.aim = false; frames(30); r3(0, 16); check(view() == "first", "a slow click counts too"); camera(); r3(); r3(); W.fp = false; frames(5); check(W.fp, "R3: first person comes back when the game takes it away")
+camera({ fit = 0x9D4BE927, loose = true }); r3(); check(view() == "first sights", "R3: a scope that is owned but not fitted does not count")
+camera({ cut = true }); r3(); check(#sent == 0, "R3: not in a cutscene"); W.aim = false; frames(30); r3(); check(#sent == 0, "nor while walking there"); camera(); W.incar[ME] = true; r3(); check(#sent == 0, "R3 in a vehicle is left alone"); W.aim = false; frames(30); r3(); check(#sent == 0, "not aiming neither"); W.incar[ME] = nil
+camera(); r3(); r3(); W.cmd = '{"session":"c","seq":1,"menu_id":"better_crims","item_id":"first","type":"toggle","value":false}'; frames(40); check(view() == "third", "R3: switched off: back to third person"); r3(); check(not W.fp, "R3: and then it does nothing")
+-- first person where you can't shoot
+local function safe() W.safe = 0; frames(12); return W.safe > 0 end
+camera(); W.wall = 0.6; check(not safe() and W.probes == nil, "walls are only looked for in first person"); r3(); check(safe(), "down the sights at a wall: gun lowered, no shot")
+check(view() == "first sights", "and the sights stay up"); r3(); check(view() == "first" and safe(), "first person at a wall: no shot"); W.probes = 0; frames(60); check(W.probes >= 8 and W.probes <= 11, "one line ten times a second")
+W.wall = 1.25; W.head = 0.6; frames(24); check(safe(), "eyes that move forward change nothing"); W.head = nil; frames(12); check(safe(), "a little further away: still lowered, no flicker"); W.wall = 1.4; frames(24); check(not safe(), "far enough: gun up"); W.wall = 1.25; W.head = 0.6; frames(24); W.head = nil; check(not safe(), "and it stays up")
+W.wall = 0.15; frames(12); check(safe(), "your head in a thin wall still counts"); W.wall = 0.5; W.yaw = 180; frames(24); check(not safe(), "a wall behind you doesn't"); W.yaw = nil; W.pitch = 82; frames(24); check(not safe(), "nor when you look up along it"); W.pitch = nil
+W.lean = 0.7; W.corner = 0.5; frames(24); check(not safe(), "leaning out past a corner"); W.lean = nil; W.corner = nil; frames(12); check(safe(), "back behind it")
+W.aim = false; frames(40); check(not safe(), "not aiming: nothing is stopped"); W.aim = true; frames(12); check(safe(), "aiming again at the wall"); W.wall = nil
+local old_exists = N["ENTITY::DOES_ENTITY_EXIST"]; local THING = string.pack("<I4I4I8", 1234, 0, 0); W.thing = 1234; W.wall = 0.5
+N["ENTITY::DOES_ENTITY_EXIST"] = { "h->b", function(h) return h == THING or old_exists[2](h) end }
+for _, what in { "ped", "vehicle", "attached", "door" } do
+    N["ENTITY::IS_ENTITY_A_PED"] = { "h->b", function(h) return h == THING and what == "ped" end }; N["ENTITY::IS_ENTITY_A_VEHICLE"] = { "h->b", function(h) return h == THING and what == "vehicle" end }
+    N["ENTITY::IS_ENTITY_ATTACHED"] = { "h->b", function(h) return h == THING and what == "attached" end }; frames(24); check(safe() == (what == "door"), "right in front of you: " .. what .. (if what == "door" then ", gun lowered" else ", you can shoot")) end
+W.thing = nil; W.wall = nil; N["ENTITY::DOES_ENTITY_EXIST"] = old_exists
+-- sights that were up when you turn to a place where you can't shoot
+-- both sticks are Focus; whatever the game makes of the right one, the view and the sights stay in step
+for _, chord in { false, true } do for _, first in { "L3", "R3" } do for _, gap in { 0, 1, 4, 9 } do for from = 0, 2 do
+    camera({ chord = chord }); for _ = 1, from do r3() end
+    W.buttons[first] = true; if gap > 0 then frames(gap) end; W.buttons.L3 = true; W.buttons.R3 = true; frames(8); W.buttons.L3 = nil; W.buttons.R3 = nil; frames(60)
+    local v, how = view(), string.format("Focus from view %d (%s first, %d frames, %s)", from + 1, first, gap, if chord then "the game drops R3" else "the game sees R3")
+    if from == 2 then check(v == "first", how .. ": first person stays") else check(v == "third" or v == "first sights" or v == "first", how .. ": in step") end
+    local round = { third = "first sights", ["first sights"] = "first", first = "third" }; for _ = 1, 4 do r3(); v = round[v]; check(view() == v, how .. ", then " .. v) end
+end end end end
+-- quick clicks
+for _, long in { 3, 5 } do camera(); local v = "third"; local round = { third = "first sights", ["first sights"] = "first", first = "third" }
+    for i = 1, 9 do W.buttons.R3 = true; frames(long, 2); W.buttons.R3 = nil; frames(8, 2); v = round[v] end; frames(60, 2); check(view() == v, "nine quick clicks end where they should: " .. v .. " (" .. long .. ")") end
+camera(); r3(); r3()
+W.incar[ME] = true; W.wall = 0.5; frames(30); check(not safe(), "in a car it is the game's"); W.incar[ME] = nil; W.wall = nil
+N["INVENTORY::INVENTORY_GET_INVENTORY_ITEM"], N["INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD"] = old_item, old_child

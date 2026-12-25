@@ -1,4 +1,4 @@
-// Better Crims 1.3.2 for GTA VI 1.0.2.1, needs VISE.
+// Better Crims 1.5.0 for GTA VI 1.0.2.1, needs VISE.
 //   Wheel:   in the trunk wheel, Triangle sets the highlighted long gun as preferred for its slot (left tile: slot 1,
 //            bottom tile: slot 2), for the character you play. The wheel shows what is chosen.
 //   Trunk:   when you take a long gun out of the trunk, your partner takes out their preferred gun for that slot.
@@ -6,6 +6,7 @@
 //   Clothes: when you change into clothes the police don't recognise at your vehicle, your partner changes out of clothes they do.
 //   Loot:    when you fill your stash bag, you hand it to your partner.
 //   Boot:    when you put a stash bag in the boot, your partner hands you theirs and you put them in too.
+//   First person: R3 while you aim: third person, down the sights, first person, third person. The views are the game's own.
 // It only calls the game's own functions. What it changes are a few bytes of two game scripts in memory: the order the gun
 // tiles are filled in, and that your mask takes off your partner's hat and glasses (see host_vise.hpp). Nothing of the game is written to disk.
 // The layout of the gun inventory was learned from Kerosene and Deep Pockets (both MIT).
@@ -133,7 +134,7 @@ double cap_size(double cap);
 double hint(const char* picture, const std::string& text, bool disabled, double right, double top); // returns its left edge
 } // namespace ui
 
-constexpr const char* VERSION = "1.3.2";
+constexpr const char* VERSION = "1.7.2";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -142,6 +143,8 @@ constexpr u32 RECOGNISED = 3; // the police know this person in these clothes; 1
 constexpr u64 STORE_RVA = 0x78ABA10, RECORD_SIZE = 0x948; // the game's outfit store
 constexpr double NEAR_PARTNER = 15, NEAR_VEHICLE = 8; // metres
 constexpr double NEVER = -100;
+constexpr double WALL_NEAR = 1.05, WALL_GONE = 1.15, EYES = 0.15; // metres from your eyes, and how far they are before your middle
+constexpr int THIRD = 0, SIGHTS = 1, FIRST = 2; // the views R3 goes round
 
 static const char* who(u32 character) { return character == JASON ? "Jason" : character == LUCIA ? "Lucia" : nullptr; }
 
@@ -222,7 +225,16 @@ struct MaskEvent { u64 old, now; double at; std::set<u32> clothes; };
 struct Masking { bool on; double by; std::vector<u32> seen{}; double since = 0; int tries = 0; std::optional<int> look{}; double load_by = 0; std::optional<double> check{}; u32 active = 0; std::vector<u64> saved{}; };
 
 struct State {
-    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}}; // off until you turn them on
+    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}, {"first", false}}; // off until you turn them on
+    bool r3_down = true; // R3 while aiming
+    int look = THIRD;
+    bool optic = false;
+    double aimed = NEVER, leave_first = NEVER, click_till = NEVER;
+    bool wall = false; // right in front of you in first person: you can't shoot
+    double next_wall = 0;
+    int no_wall = 0;
+    double l3_at = NEVER, r3_at = NEVER, click_at = NEVER, tap_from = NEVER; // left stick with the right one is Focus, not a click for the view
+    bool game_down = false, blocking = false;
     double clock = 0;
     double awake = 0; // the same, but it stands still during cutscenes
     std::deque<std::string> queue; // the log takes 16 lines a tick
@@ -349,6 +361,7 @@ static bool near_to(Handle a, Handle b, double metres)
 }
 
 static bool in_vehicle(Handle ped) { return call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", {ped, false, false, false}).yes(); }
+static bool in_cutscene() { return call("ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b").yes(); }
 static bool swapping() { return call("PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE", "->b").yes(); }
 static u32 player_is() { return call("PLAYER::_GET_PLAYER_CHARACTER_HASH", "i32->u32", {0}).u(); }
 static Handle player_ped() { return call("PLAYER::GET_PLAYER_PED", "i32->h", {0}).h(); }
@@ -2419,7 +2432,233 @@ static void make_menu()
     host::menu_action("bag", "Hand over your bag now", "Gives a stash bag, from your hand or your back, to your partner. Stand next to them.");
     host::menu_toggle("boot", "Partner stows bags too", "When you put a stash bag in the boot, your partner puts theirs in as well.", S.on["boot"]);
     host::menu_action("stowbag", "Partner stows their bags now", "Your partner puts their stash bags in the boot of the vehicle nearest to you.");
+    host::menu_toggle("first", "First person with R3", "Click R3 to go to first person and back. While you aim it goes round: third person, down the sights or scope, first person. Hold R3 to look behind.", S.on["first"]);
     host::menu_end();
+}
+
+// first person ----------------------------------------------------------------------------------
+
+// Every optic of the game, from red dots to 4-12x scopes (from Kerosene's catalog, MIT). Looking through one, the game goes to
+// first person by itself.
+static const u32 OPTICS[] = {
+    0x00078A6C, 0x00F483A4, 0x01E09218, 0x022E369B, 0x0305A9C6, 0x03D56A68, 0x04280A02, 0x04FB457E, 0x055ADE9A, 0x05FBDEFF, 0x061F75EC, 0x06518B3D, 0x067CCCDF, 0x06C83100,
+    0x06F68DE5, 0x08C0F9C8, 0x08EDAA1F, 0x096A15BF, 0x0A128596, 0x0A4C99C9, 0x0B99700F, 0x0C13DBD0, 0x0D580EB6, 0x0D7B4FFD, 0x0E64BAEC, 0x0F8913C2, 0x0FACEDD0, 0x0FC70E3E,
+    0x1129278F, 0x1164DE7A, 0x11C09FFE, 0x129787EC, 0x12D2EDE0, 0x1333EDDF, 0x14838762, 0x15CE76F0, 0x162DBE45, 0x1686AEBF, 0x1763698F, 0x18ACBE3F, 0x18C1B17B, 0x192405A9,
+    0x1B24BF48, 0x1BFCC6A7, 0x1C0B3D46, 0x1C325BD4, 0x1D83B41C, 0x1F2C7A09, 0x203FD78F, 0x20432343, 0x205952A4, 0x2086F623, 0x20905EE8, 0x221ECE68, 0x234495A2, 0x23691E27,
+    0x23E84644, 0x2744AC1C, 0x27BFC105, 0x2A496CE7, 0x2A89861A, 0x2A8D63C8, 0x2ACCDB99, 0x2AF45265, 0x2AF93232, 0x2C0F0689, 0x2D6BFE47, 0x2EE4D6DE, 0x2EFD6825, 0x2FC5EE7B,
+    0x30ACCF80, 0x32A6C9BA, 0x33780F52, 0x33ABBB3F, 0x3479CD71, 0x34961F54, 0x36C5F7E8, 0x37290385, 0x37F7F2DA, 0x3899B971, 0x3B05EA11, 0x3B8CDCF6, 0x3C38CDFC, 0x3E8E8C0C,
+    0x3EAC6B7F, 0x3FB2591A, 0x40119E5E, 0x41671A99, 0x41B67FE9, 0x42B7BB97, 0x42BC3946, 0x42D80DBA, 0x43ADD3E3, 0x43FA6974, 0x456E08DB, 0x45E3C0DC, 0x45F9B013, 0x46525146,
+    0x4660E404, 0x4802A538, 0x48C419AE, 0x495A2906, 0x499F8C76, 0x4A4B65AE, 0x4A914336, 0x4B37022E, 0x4C44117A, 0x4D521C5E, 0x4E333AA1, 0x4F279F29, 0x509A7F05, 0x517353FC,
+    0x5190D457, 0x51E8FD87, 0x520B7BAF, 0x532474F4, 0x53345927, 0x533BBE42, 0x538C9039, 0x54A56563, 0x54E99652, 0x55E28199, 0x568DE695, 0x56B95BDD, 0x5723461F, 0x575FFEE9,
+    0x5AD9592B, 0x5B2282C2, 0x5C5400FD, 0x5D09423C, 0x5D6D3BB4, 0x5ED6296C, 0x608F5DE7, 0x61141D6E, 0x61D60133, 0x626E17A2, 0x6284A2E1, 0x63052D27, 0x630FD4CC, 0x633032DF,
+    0x6372841F, 0x63CFF8D5, 0x663CE452, 0x66535FDD, 0x669A40E5, 0x66D92116, 0x67479599, 0x68023A01, 0x68159061, 0x68959A87, 0x68DDAE1F, 0x68EF94E5, 0x691A225D, 0x69EB4CC8,
+    0x6C4A7835, 0x6C65FC44, 0x6CBA5EA3, 0x6D9B07DD, 0x6EBDC7CA, 0x6FAE7D22, 0x6FB2A4F7, 0x7168AF4E, 0x7245024F, 0x725DF018, 0x73C8C3F9, 0x74EE30E6, 0x7579A82D, 0x76863305,
+    0x76ED57D7, 0x77B7FB86, 0x7859EF69, 0x789A02A1, 0x78DCC30C, 0x78E74079, 0x799A1CB0, 0x79AB338C, 0x79C256CF, 0x7A9C3FAE, 0x7AF81535, 0x7B3D4A9F, 0x7BD36CBA, 0x7CA879D1,
+    0x7D4DEF8C, 0x7DC805E8, 0x7DCDE75B, 0x7E669066, 0x7E74BEAD, 0x7F6386D3, 0x7F74BF3B, 0x801F8162, 0x8058C98C, 0x84482E1A, 0x84F820C8, 0x85E75ED4, 0x866B8B8C, 0x8774A21B,
+    0x87BF6552, 0x87D64DEB, 0x88D2D81B, 0x895DF602, 0x896121C8, 0x8A46FDAD, 0x8A5871F3, 0x8C335A2A, 0x8CDDEDE0, 0x8D365ABE, 0x8D379DBB, 0x8D5EAA54, 0x8DB9ECC6, 0x8EFA1EB4,
+    0x8F2F8FAE, 0x8FDC54D3, 0x9020F307, 0x910AC650, 0x914C31DC, 0x916FAD3A, 0x926A6E30, 0x92DBC9D2, 0x93DB0BEE, 0x9638EAB0, 0x977DDC41, 0x97B06D17, 0x98442E86, 0x98991C9E,
+    0x9B60E368, 0x9C7FC896, 0x9CFB47DA, 0x9D4BE927, 0x9DD88DB8, 0x9E225910, 0x9E3C13CF, 0xA2BEB528, 0xA2F43154, 0xA31BD57B, 0xA4226C5F, 0xA481E6C8, 0xA482D10E, 0xA5AFD0E1,
+    0xA774730F, 0xA7AC5E5E, 0xA812A3D3, 0xA822D0DB, 0xA8DFD5A5, 0xA9DACC64, 0xAA4904FD, 0xAB0593C1, 0xAB1EBC39, 0xAB5569DC, 0xAB71A591, 0xAC021A7D, 0xAC971C8D, 0xAD71875D,
+    0xB0AC5103, 0xB0AC74F1, 0xB1AB7329, 0xB279B411, 0xB3024837, 0xB3B79AE6, 0xB3D80CAA, 0xB41CE0E8, 0xB45A5EA5, 0xB652EDC8, 0xB71337D8, 0xB7DDE8F1, 0xB87F4E0D, 0xB88E0972,
+    0xB932301A, 0xBA4AF87B, 0xBAB3BC99, 0xBAC978DE, 0xBB041073, 0xBB392B7A, 0xBBAD85B3, 0xBBBB1C1F, 0xBD02787A, 0xBE44E285, 0xBE509DBD, 0xBEF9001E, 0xC0C350A4, 0xC18F7831,
+    0xC1C930D7, 0xC231D23C, 0xC2518A2A, 0xC392CCED, 0xC46E2FAE, 0xC4945EFB, 0xC5170D1E, 0xC5EDD58D, 0xC64FF80B, 0xC68531B3, 0xC703F56B, 0xC7489E2B, 0xC7D07A01, 0xC7EBD7F7,
+    0xC876581E, 0xC883EE49, 0xC90B8B1F, 0xC94CF542, 0xC9A22553, 0xCB378A7C, 0xCB806816, 0xCCAA0C52, 0xCD89636A, 0xCEE0EA19, 0xCEFBB8B9, 0xCF6DACBE, 0xD05623F7, 0xD0653D95,
+    0xD08776A7, 0xD109EFEC, 0xD143E0A1, 0xD23D2DBB, 0xD27763CA, 0xD2CEE423, 0xD3F32681, 0xD415C88B, 0xD4BD8258, 0xD4CFC164, 0xD51E03B0, 0xD615744A, 0xD63294AC, 0xD666D93D,
+    0xD7287582, 0xD793DBA1, 0xD915F0C2, 0xD91FD546, 0xD9BAC15C, 0xDA252D52, 0xDA9C96B2, 0xDC1E3E4B, 0xDD622ED1, 0xDD660723, 0xDDDB7786, 0xDFB3D1E8, 0xE02B8400, 0xE122606C,
+    0xE234CFBD, 0xE29493A0, 0xE2FF7975, 0xE39A82FC, 0xE3D4F124, 0xE3E8D941, 0xE421A649, 0xE4A12839, 0xE50A1916, 0xE5B92291, 0xE67F1983, 0xE6CC2AA6, 0xE749A62D, 0xE7574F43,
+    0xE76971D9, 0xE7ADD0FE, 0xE821DA9A, 0xE8C76D3B, 0xE90AA12F, 0xE9D40D23, 0xEA02B564, 0xEA4D9BEE, 0xEA5FE62F, 0xEAADC212, 0xEAF1F643, 0xEB51E1F7, 0xEB644A7B, 0xEBB3A3BE,
+    0xEE582BCD, 0xEE8220AD, 0xEE83328A, 0xEEE71C64, 0xEF669AE7, 0xF019B910, 0xF0C0E3AD, 0xF1567D17, 0xF2E36939, 0xF3024398, 0xF37E5781, 0xF3F1E073, 0xF414BF6D, 0xF434376A,
+    0xF4CB297C, 0xF53E201B, 0xF542FFDD, 0xF63E76D3, 0xF65CA880, 0xF6D43B1A, 0xF6E2CCBC, 0xF7843C7A, 0xF84AAC64, 0xFA933EE2, 0xFAB85DB7, 0xFB226B37, 0xFB3E73F1, 0xFBAD0F34,
+    0xFBC0BC24, 0xFBDA80B4, 0xFC6C07BD, 0xFDFF618B, 0xFE6AD419,
+};
+
+static bool has_optic(Handle ped)
+{
+    const int inventory = call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", {ped}).i();
+    Guid guid;
+    Record gun;
+    if (!call("WEAPON::_GET_CURRENT_PED_WEAPON_GUID", "h,buf->b", {ped, guid}).yes() || !call("INVENTORY::INVENTORY_GET_INVENTORY_ITEM", "i32,buf,buf,b->b", {inventory, guid, gun, false}).yes())
+        return false;
+    std::vector<Record> level{gun};
+    for (int depth = 0; depth < 3; depth++) { // parts can hold parts
+        std::vector<Record> next;
+        for (const Record& holder : level) {
+            for (const Record& part : children(inventory, holder)) {
+                if (part.d[0x28] == 0)
+                    continue; // owned, not fitted
+                if (std::binary_search(std::begin(OPTICS), std::end(OPTICS), item_of(part)))
+                    return true;
+                if (part.u(0x38) > 0)
+                    next.push_back(part);
+            }
+        }
+        level = std::move(next);
+    }
+    return false;
+}
+
+static bool in_first() { return call("CAMERA::_IS_IN_FULL_FIRST_PERSON_MODE", "->b").yes(); }
+static void show_first(bool on) { call("CAMERA::_SET_VIEW_MODE_FIRST_PERSON", "b->", {on}); }
+
+static void go_to(int view, const char* why)
+{
+    static const char* const NAMES[] = {"third person", "down the sights", "first person"};
+    S.look = view;
+    say(std::string("first: ") + NAMES[view] + why);
+}
+
+// R3 while you aim goes round: third person, down the sights, first person with the gun lower, third person.
+// The game does part of it: each click it sees raises or lowers the sights, of every gun. Raised sights of an optic also bring
+// first person, iron sights don't. So the first click is the game's (with iron sights, first person is asked for too), the
+// second also (it lowers the sights) while first person is kept, and the third is kept from the game: it only ends first person.
+// The first two count when the game saw them, not when the stick went down, or the two get out of step.
+// Not aiming, a short click goes from third to first person and back. Held, it stays the game's look behind.
+static void sync_first()
+{
+    S.part = "first";
+    const bool down = host::pad_down("R3"), pressed = down && !S.r3_down;
+    S.r3_down = down;
+    if (down)
+        S.r3_at = S.clock;
+    if (host::pad_down("L3"))
+        S.l3_at = S.clock;
+    const bool left = S.clock - S.l3_at < 0.2;
+    if (S.broken["first"])
+        return;
+    if (!S.on["first"]) {
+        if (S.look != THIRD) {
+            S.look = THIRD;
+            show_first(false);
+        }
+        return;
+    }
+    if (pressed)
+        S.tap_from = S.clock;
+    if (left)
+        S.tap_from = NEVER; // Focus
+    if (S.look == THIRD && S.clock - S.r3_at > 0.25 && S.clock >= S.leave_first)
+        return;
+    const Handle ped = player_ped();
+    if (!exists(ped))
+        return;
+    if (call("PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", {0}).yes())
+        S.aimed = S.clock;
+    const bool aiming = S.clock - S.aimed < 0.35; // it flickers while you reload
+    static const u32 RAISE = host::joaat("INPUT_ACCURATE_AIM");
+    const bool game = aiming && call("PAD::IS_CONTROL_PRESSED", "i32,u32->b", {0, RAISE}).yes(), seen = game && !S.game_down;
+    S.game_down = game;
+
+    if (aiming) {
+        S.tap_from = NEVER;
+    } else if (S.tap_from != NEVER) {
+        const bool free = !in_vehicle(ped) && !in_cutscene() && !swapping() && !any_wheel();
+        if (!free || S.clock - S.tap_from > 0.3) {
+            S.tap_from = NEVER; // held: look behind
+            say(free ? "first: R3 held, that is look behind" : "first: R3 not used here");
+        } else if (!down) { // never block INPUT_LOOK_BEHIND meanwhile: the game only starts it on a fresh press
+            S.tap_from = NEVER;
+            go_to(S.look == FIRST ? THIRD : FIRST, ", not aiming");
+            S.leave_first = S.look == THIRD ? S.clock + 0.4 : NEVER;
+            S.click_till = S.click_at = NEVER;
+        }
+    }
+
+    if (S.look == SIGHTS && !aiming) {
+        go_to(THIRD, ", you stopped aiming");
+        S.leave_first = S.clock + 0.4;
+    } else if (S.look == FIRST) {
+        if (pressed && aiming && !left && !in_vehicle(ped) && !in_cutscene() && !swapping() && !any_wheel()) {
+            S.click_at = S.clock + 0.25; // it counts when you let go, or after this long: both sticks never go down at once
+            S.click_till = NEVER;
+        } else if (S.click_at != NEVER && left) {
+            S.click_at = NEVER; // Focus
+        } else if (S.click_at != NEVER && (!down || S.clock >= S.click_at)) {
+            S.click_at = NEVER;
+            go_to(THIRD, S.optic ? ", with an optic" : "");
+            S.leave_first = S.clock + 0.4;
+            S.blocking = true;
+        }
+    } else if (seen && !in_vehicle(ped) && !in_cutscene() && !swapping() && !any_wheel()) {
+        if (S.look == THIRD)
+            S.optic = has_optic(ped);
+        go_to(S.look == THIRD ? SIGHTS : FIRST, S.optic ? ", with an optic" : "");
+        S.leave_first = S.click_at = NEVER;
+        S.click_till = S.clock + 0.4;
+    }
+
+    if (S.look == FIRST) {
+        // The click that got here has to be over for the game before the next ones are kept from it.
+        if (S.clock < S.click_till && !game && !down)
+            S.click_till = NEVER;
+        if (aiming && S.clock >= S.click_till)
+            call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, RAISE, true});
+    } else if (S.blocking) { // the rest of the click that ended it, which the game sees a little later
+        S.blocking = S.look == THIRD && S.clock - S.r3_at < 0.08;
+        if (S.blocking && aiming)
+            call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, RAISE, true});
+    }
+    if (S.look == FIRST || (S.look == SIGHTS && !S.optic)) {
+        if (!in_first())
+            show_first(true);
+    } else if (S.look == THIRD && S.clock < S.leave_first && in_first()) {
+        show_first(false);
+    }
+}
+
+// Is a wall, a door or something else solid right in front of your gun? One line through the world, from you to just past
+// where the muzzle is. People and vehicles don't count: you must be able to shoot those from up close.
+static bool wall_ahead(Handle ped, double reach)
+{
+    const Ret eye = call("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3"), turn = call("CAMERA::GET_FINAL_RENDERED_CAM_ROT", "i32->v3", {2}), body = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {ped, true});
+    if (!eye.ok || !turn.ok || !body.ok)
+        return false;
+    float at[4], angle[4], from[4], to[4]{};
+    std::memcpy(at, eye.r, 16), std::memcpy(angle, turn.r, 16), std::memcpy(from, body.r, 16);
+    const double pitch = angle[0] * 0.017453292519943295, yaw = angle[2] * 0.017453292519943295;
+    // From your middle, not your eyes: they move when the gun goes up or down, and then the answer would change by itself. They
+    // can also be inside a thin wall. Only leaning out past a corner, with the wall beside you, it is the eyes.
+    const double beside = (at[0] - from[0]) * std::cos(yaw) + (at[1] - from[1]) * std::sin(yaw);
+    if (std::abs(beside) > 0.45)
+        from[0] = at[0], from[1] = at[1];
+    else
+        reach += EYES;
+    from[2] = at[2], from[3] = 0;
+    to[0] = static_cast<float>(from[0] - std::sin(yaw) * std::cos(pitch) * reach);
+    to[1] = static_cast<float>(from[1] + std::cos(yaw) * std::cos(pitch) * reach);
+    to[2] = static_cast<float>(at[2] + std::sin(pitch) * reach);
+    Handle a, b;
+    std::memcpy(&a, from, 16), std::memcpy(&b, to, 16);
+    const int probe = call("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", {a, b, -1, ped, 7}).i();
+    if (probe <= 0)
+        return false;
+    Buf<16> hit, end, side, what;
+    if (call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->i32", {probe, hit, end, side, what, false}).i() != 2 || hit.d[0] == 0)
+        return false;
+    const Handle thing{what.q(0), what.q(8)};
+    return !exists(thing) || (!call("ENTITY::IS_ENTITY_A_PED", "h->b", {thing}).yes() && !call("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", {thing}).yes()
+        && !call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {thing}).yes()); // attached: carried by someone, like your own gun
+}
+
+// In first person the gun can reach through a wall you stand at, so there it doesn't fire.
+static void sync_wall()
+{
+    S.part = "first";
+    const bool was = S.wall;
+    if (!S.on["first"] || S.broken["first"] || S.look == THIRD || S.clock - S.aimed >= 0.35) {
+        S.wall = false, S.next_wall = 0;
+    } else if (S.clock >= S.next_wall) { // ten times a second, and only while you aim in first person
+        S.next_wall = S.clock + 0.1;
+        const Handle ped = player_ped();
+        // A little further to let go, and only the second time there is nothing, so it doesn't flicker.
+        const bool wall = exists(ped) && !in_vehicle(ped) && wall_ahead(ped, S.wall ? WALL_GONE : WALL_NEAR);
+        S.no_wall = wall ? 0 : S.no_wall + 1;
+        S.wall = wall || (S.wall && S.no_wall < 2);
+    }
+    if (S.wall != was)
+        say(S.wall ? "first: a wall in front of you, no shots" : "first: no wall any more");
+    static const u32 ATTACK = host::joaat("INPUT_ATTACK");
+    if (S.wall)
+        call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, ATTACK, true});
 }
 
 // main ------------------------------------------------------------------------------------------
@@ -2435,8 +2674,6 @@ static void reset()
     S.fetch.reset(), S.my_guns.reset(), S.stowed.reset();
     S.my_slots.clear(), S.stow[1].reset(), S.stow[2].reset();
 }
-
-static bool in_cutscene() { return call("ANIMSCENE::_IS_CUTSCENE_PLAYING", "->b").yes(); }
 
 static bool busy()
 {
@@ -2535,6 +2772,8 @@ static void mod_tick(double dt)
     if (!in_cutscene())
         S.awake += dt;
     timed("wheel", sync_wheel);
+    timed("first person", sync_first);
+    timed("wall", sync_wall);
     // the first seconds let VISE fetch the game's font and buttons; after that it only runs while something is drawn
     if (S.kit_ok && (S.view || S.drawn || S.clock < 30)) {
         S.drawn = S.view.has_value();
