@@ -1,10 +1,10 @@
 # Better Crims
 
-A mod for GTA VI that makes your partner keep up with you, and gives you a first person view.
+A mod for GTA VI that makes your partner keep up with you, adds an order to their menu, and gives you a first person view.
 
 When you take a gun from the trunk, change clothes, put on a mask or stow a bag, your partner does the same. It works whether you play as Jason or Lucia. Every feature has its own switch and is off until you turn it on.
 
-![Seven clips playing together. Quick equip: Lucia takes both guns from the trunk wheel and Jason ends up with his two. Preferred guns: a pink star marks a gun in the wheel. Clean clothes: Jason changes outfit after Lucia does. Masks: Jason covers his face when Lucia puts on a mask. Bags in the trunk: Jason stows his bag after Lucia. First person while aiming: the view goes from third person to down the sights to first person. First person while walking: the view looks behind, then goes back to third person.](docs/images/better-crims.webp)
+![Eight clips playing together. Quick equip: Lucia takes both guns from the trunk wheel and Jason ends up with his two. Preferred guns: a pink star marks a gun in the wheel. Clean clothes: Jason changes outfit after Lucia does. Masks: Jason covers his face when Lucia puts on a mask. Bags in the trunk: Jason stows his bag after Lucia. First person while aiming: the view goes from third person to down the sights to first person. First person while walking: the view looks behind, then goes back to third person. Passenger seat: Jason picks Passenger Seat in the partner menu and Lucia gets into the car, then he picks Get Out and she gets out.](docs/images/better-crims.webp)
 
 [**Download the latest release**](https://github.com/OHHIM/Better-Crims/releases/latest)
 
@@ -19,9 +19,22 @@ When you take a gun from the trunk, change clothes, put on a mask or stow a bag,
 | Masks | The game gives your partner a gaiter or bandana when you put on a full mask. With this on, they add the hat and glasses they wore last. Take yours off and all of theirs comes off. | Hat and glasses with a gaiter |
 | Bags in the trunk | Put a stash bag in the trunk of any vehicle and your partner puts theirs in too, as many as fit. | Partner stows bags too |
 | Full bags | Fill your stash bag and you hand it to your partner without opening a menu. Each of you can carry two. | Hand over full bags |
-| First person | See below. | First person with R3 |
+| Passenger seat | Send your partner to the passenger seat of your last car, and call them out again. [How it works](#passenger-seat). | Send partner to the passenger seat |
+| First person | Switch to first person on foot or while aiming. [How it works](#first-person-controls). | First person with R3 |
 
 The same menu has three buttons that do something once, right away: change your partner's outfit, hand over your bag, and have your partner stow their bags.
+
+### Passenger seat
+
+Hold D-pad right to open your partner's menu, then press L2 (LT on Xbox). What it does depends on where your partner is.
+
+| Your partner is | The menu says | They |
+|---|---|---|
+| On foot | Passenger Seat | Go to the last car you used, however far it is, get in and wait for you |
+| At the wheel | Move Over | Slide across to the passenger seat. You Drive sends them back. |
+| In any other seat | Get Out | Get out and follow you again |
+
+Both of you say something when you give the order. The order isn't there while you're in a vehicle yourself. I have only tried it on a controller.
 
 ### First person controls
 

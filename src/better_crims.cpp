@@ -1,4 +1,4 @@
-// Better Crims 1.5.0 for GTA VI 1.0.2.1, needs VISE.
+// Better Crims 1.8.2 for GTA VI 1.0.2.1, needs VISE.
 //   Wheel:   in the trunk wheel, Triangle sets the highlighted long gun as preferred for its slot (left tile: slot 1,
 //            bottom tile: slot 2), for the character you play. The wheel shows what is chosen.
 //   Trunk:   when you take a long gun out of the trunk, your partner takes out their preferred gun for that slot.
@@ -7,6 +7,7 @@
 //   Loot:    when you fill your stash bag, you hand it to your partner.
 //   Boot:    when you put a stash bag in the boot, your partner hands you theirs and you put them in too.
 //   First person: R3 while you aim: third person, down the sights, first person, third person. The views are the game's own.
+//   Seat:    hold D-pad right for your partner's menu, L2 sends them to the passenger seat, where they wait for you.
 // It only calls the game's own functions. What it changes are a few bytes of two game scripts in memory: the order the gun
 // tiles are filled in, and that your mask takes off your partner's hat and glasses (see host_vise.hpp). Nothing of the game is written to disk.
 // The layout of the gun inventory was learned from Kerosene and Deep Pockets (both MIT).
@@ -96,6 +97,8 @@ namespace host {
 bool available();
 bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out, std::string& why);
 bool read(u64 at, void* to, size_t size, bool store);
+bool starts(u64 at, const char* bytes); // is that code of the game still what it was?
+u64 run(u64 at, u64 a, u64 b); // calls a function of the game
 void log(const std::string& line);
 double seconds();
 void subtitle(const std::string& text);
@@ -132,9 +135,10 @@ bool icon(const char* name, double x, double y, double w, double h, const Color&
 void text(const std::string& text, double x, double y, double size, const Color& c); // centred, the heavy face, y is the capitals' top
 double cap_size(double cap);
 double hint(const char* picture, const std::string& text, bool disabled, double right, double top); // returns its left edge
+void label(const std::string& text, double left, double top, double size); // like the words of a hint, from the left
 } // namespace ui
 
-constexpr const char* VERSION = "1.7.2";
+constexpr const char* VERSION = "1.8.7";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -224,8 +228,10 @@ struct Head { u64 mask = 0, hat = 0, glasses = 0; std::vector<u32> all; std::set
 struct MaskEvent { u64 old, now; double at; std::set<u32> clothes; };
 struct Masking { bool on; double by; std::vector<u32> seen{}; double since = 0; int tries = 0; std::optional<int> look{}; double load_by = 0; std::optional<double> check{}; u32 active = 0; std::vector<u64> saved{}; };
 
+struct Seating { Handle vehicle; bool shuffle; double from, by, next; bool apart = false; int asked = 1, back = 0; double sat = NEVER, other = NEVER; }; // apart: taken out of your group; other: when you ordered something else
+
 struct State {
-    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}, {"first", false}}; // off until you turn them on
+    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}, {"first", false}, {"seat", false}}; // off until you turn them on
     bool r3_down = true; // R3 while aiming
     int look = THIRD;
     bool optic = false;
@@ -301,6 +307,32 @@ struct State {
     std::optional<BootSeen> boot_seen;
     double mine_less = NEVER, boot_more = NEVER; // when you last had a bag less, and the boot one more
     std::optional<std::set<u32>> bag_places; // the places a stash bag fits in; the game's own list, read once
+    // passenger seat
+    bool menu_open = false, l2_down = true, keep_l2 = false;
+    double right_from = NEVER, right_at = NEVER; // D-pad right: held since, last seen down
+    u32 prompt_kind = 0; // the definition it is made from
+    size_t l2_try = 0; // which of L2 it gets
+    uint16_t l2_state = 0;
+    bool compared = false;
+    int prompt = 0; // ours in your partner's menu, 0 when it isn't there
+    std::string prompt_words;
+    bool draw_prompt = false; // the game doesn't show it, so this draws it
+    double prompt_from = NEVER;
+    bool placed = false; // the game was told where ours goes
+    Handle moved_over; // the vehicle your partner drives by the game's order, while L2 had them move over
+    int drive_prompt = 0; // "You drive" for them, when the game doesn't have it in the menu then
+    bool cross_down = false;
+    double menu_at = 0; // when the menu opened
+    double wheel_by = NEVER; // on their way back to the wheel
+    u32 l2_number = 0; // of L2 among the game's controls
+    Handle speaker, listener; // who answers whom, when the first line is over
+    u32 answer = 0;
+    double answer_from = 0;
+    bool other_down = false;
+    std::optional<Seating> seating;
+    bool call_out = false, mend_group = true;
+    double mend_at = NEVER; // when to see to it that your partner follows you again
+    double next_seating = 0;
     // main
     double next_trunk = 0, next_clothes = 0, next_loot = 0, next_boot = 0, slow_after = 0, next_stats = 10;
     u32 played = 0;
@@ -808,6 +840,19 @@ static void draw_wheel()
         for (const auto& d : edges)
             ui::text(text, middle + d[0], 578 + d[1], size, d[0] == 0 ? PINK : EDGE);
     }
+}
+
+// The row of the passenger seat in your partner's menu, in the look of the others: button, words.
+static void draw_all()
+{
+    draw_wheel();
+    if (!S.draw_prompt || S.prompt == 0)
+        return;
+    const double x = ui::width() - 249, y = 935; // over the two faces, in line with the R1 beside them
+    ui::round_rect(x - 17, y - 14, 34, 28, 7, INK);
+    ui::round_rect(x - 15, y - 12, 30, 24, 5, WHITE);
+    ui::text(S.button == "triangle" ? "L2" : "LT", x, y - 7, ui::cap_size(14), INK);
+    ui::label(S.prompt_words, x + 24, y - 8.5, ui::cap_size(17));
 }
 
 // guns ------------------------------------------------------------------------------------------
@@ -2289,36 +2334,43 @@ static void put_in_boot(std::optional<Handle> partner_ped)
         stop_stowing("given up: " + why, ("Your partner can't stow the bag: " + why).c_str());
 }
 
-// The nearest vehicle with a boot, found the way the game's scripts do it (gamemodes f_2470c7): the game puts the vehicles
+// The vehicles near you, nearest first, found the way the game's scripts do it (gamemodes f_2470c7): the game puts the vehicles
 // around a point in a set, the set is read and thrown away.
 // Never use VEHICLE::GET_CLOSEST_VEHICLE for this: it crashed the game (1.1.0, 24 Dec 2026), and the game's scripts don't use it.
-static Handle nearest_boot(Handle my_ped)
+static std::vector<Handle> vehicles_near(Handle my_ped, double metres)
 {
     constexpr int VEHICLES = 2;
-    Handle best{};
+    std::vector<Handle> list;
     const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {my_ped, true});
     if (!here.ok)
-        return best;
+        return list;
     const Ret set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", {true});
     if (!set.ok || !call("ITEMSETS::IS_ITEMSET_VALID", "i32->b", {set.i()}).yes())
-        return best;
+        return list;
     std::vector<std::pair<double, Handle>> found;
-    const int many = std::min(call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", {here.h(), NEAR_VEHICLE, set.i(), VEHICLES}).i(), 32);
+    const int many = std::min(call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", {here.h(), metres, set.i(), VEHICLES}).i(), 32);
     for (int i = 0; i < many; i++) {
         const Ret item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", {i, set.i()});
         if (!item.ok || !call("MISC::_DOES_ITEM_HAVE_VALID_BASE", "i32->b", {item.i()}).yes())
             continue;
         const Handle vehicle = call("MISC::_GET_ENTITY_FROM_ITEM", "i32->h", {item.i()}).h();
         const double far = exists(vehicle) ? apart(my_ped, vehicle) : -1;
-        if (far >= 0 && far <= NEAR_VEHICLE)
+        if (far >= 0 && far <= metres)
             found.push_back({far, vehicle});
     }
     call("ITEMSETS::DESTROY_ITEMSET", "i32->", {set.i()});
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& [far, vehicle] : found)
+        list.push_back(vehicle);
+    return list;
+}
+
+static Handle nearest_boot(Handle my_ped)
+{
+    for (Handle vehicle : vehicles_near(my_ped, NEAR_VEHICLE))
         if (read_boot(vehicle))
             return vehicle;
-    return best;
+    return {};
 }
 
 // The vehicle whose boot you use: the nearest one with a boot, also one you never sat in. If that can't be told, the one you or
@@ -2433,6 +2485,7 @@ static void make_menu()
     host::menu_toggle("boot", "Partner stows bags too", "When you put a stash bag in the boot, your partner puts theirs in as well.", S.on["boot"]);
     host::menu_action("stowbag", "Partner stows their bags now", "Your partner puts their stash bags in the boot of the vehicle nearest to you.");
     host::menu_toggle("first", "First person with R3", "Click R3 to go to first person and back. While you aim it goes round: third person, down the sights or scope, first person. Hold R3 to look behind.", S.on["first"]);
+    host::menu_toggle("seat", "Send partner to the passenger seat", "Hold D-pad right for your partner's menu and press L2: they get into the passenger seat of the last car you used and wait for you. L2 again: they get out. Not in missions.", S.on["seat"]);
     host::menu_end();
 }
 
@@ -2661,6 +2714,656 @@ static void sync_wall()
         call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, ATTACK, true});
 }
 
+// passenger seat --------------------------------------------------------------------------------
+
+// Your partner's menu (hold D-pad right) is a row of prompts, each on a button of its own (story f_8eb15). L2 is free there, so
+// this adds one more. While the menu is open the game only shows the prompts of one list (interaction_slots, 0x215AE687). The
+// definitions for L2 are not on it, but one is that the menu has as a spare: like its Square one, and used by no script at all.
+// Every prompt has its own copy of its button, so ours is made from the spare and then given L2, with the function the game has
+// for that. The number of a button is its place in the game's list of controls, so L2 is looked up there.
+//
+// The order is the game's own for "get in as a passenger" (story f_2bc098, f_2bc15a), but for the front seat instead of any: the
+// same time, speeds and flags, asked again when it got lost. Someone who follows you gets out again when you are not in a vehicle
+// yourself. So, as "You Drive" does (story f_1e093f, f_162181, f_1e07f1), your partner is taken out of your group, sits still,
+// and is put back into it when you get in or want something else.
+constexpr u32 SPARE_PROMPT = 0x61B352B4; // INPUT_SCRIPT_RLEFT
+// Which definitions to make ours from: a row the menu has itself but doesn't use at the moment, else the spare.
+constexpr u32 PROMPT_KINDS[] = {0x2FE1502C, 0x4556828D, SPARE_PROMPT};
+// Controls that are L2, best first, by the name in the game's list and the one scripts use: INPUT_CONTEXT_LT, INPUT_SCRIPT_LT,
+// INPUT_FRONTEND_LT. A row whose control is switched off is refused (0x36D9460, reason 20), and the menu leaves these off.
+constexpr u32 L2[][2] = {{0x9E904270, 0xC13A6564}, {0xE18A79DA, 0x2B314A1E}, {0x373DADF5, 0x51104035}};
+constexpr u32 MENU_ROWS[] = {0xC11A5A52, 0x8EF9F631, 0x0E235304, 0x2FE1502C, 0x4556828D, 0x98E6E599}; // the prompts it can have
+constexpr u32 CROSS_PROMPT = 0x0E235304; // the row "You drive" is on
+constexpr u64 PROMPTS = 0x98F84A0; // the game's table of prompts, by handle (0x8BC570)
+constexpr u64 PLACES = 0xA9B3E18; // where scripts want a prompt to be, by its definition (0x36D7700)
+constexpr u64 LOCK = 0xAAD44E0; // what every function for scripts holds while it works
+constexpr u64 GET_CONTROLS = 0xA335F0, SET_BUTTON = 0x570FFE0, ENTER_LOCK = 0x4B40, LEAVE_LOCK = 0x4D9DAB0;
+constexpr struct { u64 at; const char* bytes; } GAME_CODE[] = {
+    {GET_CONTROLS, "4883ec2889ca488b0d"}, {SET_BUTTON, "56574883ec284889d74889ce0fb702663b81e8020000"},
+    // not the lock's: the loader changes code there, and with these two in place it is the same game
+};
+constexpr u32 CONTROL_SIZE = 0x160, CONTROL_NAME = 0x128, MOST_CONTROLS = 2000;
+constexpr u32 PROMPT_KIND = 0x24, PROMPT_STATE = 0x78, PROMPT_BUTTON = 0x2E8; // in a prompt
+constexpr int ANY_LABEL = 1252969507; // a prompt starts with a text of the game, ours takes its place
+constexpr u32 MENU_OPEN[] = {0x9BF22E99, 0x7C3F462F}; // the screen effects the menu plays while it is open
+constexpr u32 IN_MENU[] = {0x64BC5360, 0x604C441D}; // flags the menu's own prompts get
+constexpr u32 LUCIA_PROMPTS = 0x06663381, JASON_PROMPTS = 0x1EF4649D; // under whose name a prompt goes
+constexpr u32 MOODS[] = {0x792C2F10, 0xCE7B653E}, FOLLOWER = 0x8B214D16; // of someone who follows you: moods, decision maker
+constexpr int WHEEL = -1, FRONT = 0;
+constexpr int GET_IN_TIME = 20000, GET_IN_FLAGS = 65;
+constexpr double ASK_AGAIN = 2, FAR_OFF = 15; // seconds; metres from which the game has other plans with a partner who waits
+
+static bool sits_in(Handle ped, Handle vehicle) { return call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", {ped, vehicle, false, false, true}).yes(); }
+static int seat_of(Handle ped) { return call("PED::GET_SEAT_PED_IS_USING", "h->i32", {ped}).i(-3); }
+static bool alive(Handle ped) { return exists(ped) && !call("ENTITY::IS_ENTITY_DEAD", "h->b", {ped}).yes(); }
+static Handle partner_now() { return call("PLAYER::_GET_PARTNER_PED", "->h").h(); }
+
+// your group
+
+static bool follows(Handle my_ped, Handle partner)
+{
+    return call("PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP", "h,h->b", {my_ped, partner}).yes() && call("PED::_GET_PED_IS_FOLLOWING_PED", "h->h", {partner}).h() == my_ped;
+}
+
+static void leave_group(Handle my_ped, Handle partner)
+{
+    host::set("seat_apart", true); // so it is mended the next time, whatever happens to the mod or the game
+    call("PED::_REMOVE_FOLLOWER_FROM_PED", "h,h,b,b->", {my_ped, partner, true, true});
+    call("PED::REMOVE_PED_FROM_GROUP", "h->", {partner});
+    for (u32 mood : MOODS)
+        call("PED::_REMOVE_MOOD_FROM_PED", "h,u32->", {partner, mood});
+    call("EVENT::SET_DECISION_MAKER_TO_DEFAULT", "h->", {partner});
+}
+
+static void join_group(Handle my_ped, Handle partner)
+{
+    if (!follows(my_ped, partner)) {
+        call("PED::SET_PED_AS_GROUP_MEMBER", "h,h->", {partner, call("PED::GET_PED_GROUP_INDEX", "h->h", {my_ped}).h()});
+        call("PED::_SET_BLOCK_EVENTS_FOR_BUDDY_PEDS", "h,h,b,b->", {my_ped, partner, true, false});
+    }
+    for (u32 mood : MOODS)
+        call("PED::_PUSH_MOOD_ON_PED", "h,u32->", {partner, mood});
+    call("EVENT::SET_DECISION_MAKER", "h,u32->", {partner, FOLLOWER});
+}
+
+// The end of an order: your partner follows you again, unless the game has already seen to that or has other plans with them.
+static void mend()
+{
+    if (S.mend_at == NEVER || S.clock < S.mend_at || in_cutscene() || swapping())
+        return;
+    const Handle my_ped = player_ped(), partner = partner_now();
+    const char* what = nullptr;
+    if (host::mission())
+        what = "a mission decides";
+    else if (!call("PLAYER::_IS_SWITCH_PARTNER_ACTIVE", "->b").yes() || !alive(my_ped) || !alive(partner) || my_ped == partner)
+        what = "your partner is not with you";
+    else if (in_vehicle(partner) && seat_of(partner) == WHEEL)
+        what = "your partner drives";
+    if (what == nullptr && call("PED::GET_VEHICLE_PED_IS_ENTERING", "h,b->h", {partner, false}).h().valid()) {
+        S.mend_at = S.clock + 1; // on their way to a seat the game sent them to
+        return;
+    }
+    if (what == nullptr) {
+        // The game may still count them as someone who follows you. Sitting still has to end all the same: it is an order without
+        // an end, and as long as they have it they do nothing else (1.8.1).
+        const bool followed = follows(my_ped, partner);
+        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+        if (S.mend_group)
+            join_group(my_ped, partner);
+        if (S.call_out && in_vehicle(partner) && !in_vehicle(my_ped))
+            call("TASK::TASK_LEAVE_ANY_VEHICLE", "h,i32,i32->", {partner, 0, 0});
+        what = !S.mend_group ? "didn't follow you before either" : followed ? "sits still no longer, followed you all along" : "follows you again";
+    }
+    S.mend_at = NEVER, S.call_out = false;
+    host::set("seat_apart", false);
+    say(std::string("seat: ") + what);
+}
+
+static void end_seating(const std::string& why, double wait = 0)
+{
+    say("seat: over, " + why);
+    if (S.seating->apart || S.seating->sat != NEVER)
+        S.mend_at = S.clock + wait, S.mend_group = S.seating->apart;
+    S.seating.reset();
+}
+
+// the vehicle
+
+// Can your partner sit next to the wheel of this one?
+static bool has_place(Handle vehicle, Handle partner)
+{
+    if (!exists(vehicle) || !call("VEHICLE::IS_VEHICLE_DRIVEABLE", "h,b,b->b", {vehicle, false, false}).yes())
+        return false;
+    if (call("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS", "h->i32", {vehicle}).i() < 1 || !call("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", {vehicle, FRONT}).yes())
+        return false;
+    const Handle driver = call("VEHICLE::GET_DRIVER_OF_VEHICLE", "h->h", {vehicle}).h();
+    return !driver.valid() || driver == partner; // not next to a stranger
+}
+
+// Which vehicle L2 is about: the one your partner drives, else always the one you used last, wherever it is.
+static Handle seat_vehicle(Handle my_ped, Handle partner)
+{
+    if (in_vehicle(partner))
+        return seat_of(partner) == WHEEL ? call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", {partner, false}).h() : Handle{};
+    const Handle last = call("PED::_GET_LAST_VEHICLE_PED_WAS_USING", "h->h", {my_ped}).h();
+    return exists(last) ? last : call("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h").h();
+}
+
+// the prompt
+
+static void remove_prompt()
+{
+    if (S.prompt > 0 && call("PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", {S.prompt}).yes()) // it really asks whether a prompt exists
+        call("PLAYER::_UNREGISTER_STANDALONE_INTERACTION", "i32->", {S.prompt});
+    S.prompt = 0, S.draw_prompt = false;
+    if (S.drive_prompt > 0 && call("PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", {S.drive_prompt}).yes())
+        call("PLAYER::_UNREGISTER_STANDALONE_INTERACTION", "i32->", {S.drive_prompt});
+    S.drive_prompt = 0;
+}
+
+// Where a prompt is in memory, 0 when it can't be told. The way the game looks a handle up (0x8BC570).
+static u64 prompt_object(int prompt)
+{
+    u64 table = 0, object = 0;
+    Buf<0x38> t;
+    if (image_base() == 0 || !peek(S.image + PROMPTS, &table, 8) || !peek(table, t.d, 0x38))
+        return 0;
+    const u32 handle = static_cast<u32>(prompt), index = handle >> 8;
+    u32 use = 0;
+    if (!peek(t.q(0x28) + u64(index) * 4, &use, 4) || (t.u(0x30) & ~use) != 0 || (((handle << 24) ^ use) & 0x7F000000) != 0)
+        return 0;
+    return peek(t.q(0) + u64(index) * t.u(8) + 0x18, &object, 8) ? object : 0;
+}
+
+// Gives our prompt L2. Only if everything there is as it should be.
+static bool give_l2(int prompt)
+{
+    const u64 object = prompt_object(prompt);
+    u32 kind = 0, now = 0, name = 0, l2 = 0;
+    u64 list = 0;
+    const auto name_of = [&](u32 number) { return peek(list + u64(number) * CONTROL_SIZE + CONTROL_NAME, &name, 4) ? name : 0; };
+    if (object == 0 || !peek(object + PROMPT_KIND, &kind, 4) || !peek(object + PROMPT_BUTTON, &now, 4) || kind != S.prompt_kind) {
+        status("seat button", fmt("not given: prompt %s, kind %08X", object ? "found" : "not found", kind));
+        return false;
+    }
+    for (const auto& code : GAME_CODE)
+        if (!host::starts(S.image + code.at, code.bytes)) {
+            status("seat button", fmt("not given: other code at %X", static_cast<u32>(code.at)));
+            return false;
+        }
+    const u64 controls = host::run(S.image + GET_CONTROLS, 0, 0);
+    const u32 square = now & 0xFFFF;
+    if (controls == 0 || !peek(controls + 0x308, &list, 8) || name_of(square) == 0) {
+        status("seat button", fmt("not given: controls %s, number %u is %08X", controls ? "found" : "not found", square, name));
+        return false;
+    }
+    const auto is_l2 = [&](u32 number) { return name_of(number) == L2[S.l2_try][0] || name == L2[S.l2_try][1]; };
+    if (S.l2_number == 0 || !is_l2(S.l2_number)) {
+        S.l2_number = 0;
+        for (u32 i = 1; i < MOST_CONTROLS && S.l2_number == 0; i++)
+            if (is_l2(i))
+                S.l2_number = i;
+    }
+    l2 = S.l2_number;
+    if (l2 == 0) {
+        status("seat button", fmt("not given: L2 control %d is not among the controls", static_cast<int>(S.l2_try)));
+        return false;
+    }
+    name_of(l2);
+    call("PAD::ENABLE_CONTROL_ACTION", "i32,u32,b->", {0, name, true}); // for this frame
+    peek(list + u64(l2) * CONTROL_SIZE + 0x115, &S.l2_state, 2); // on, and why it is off
+    const u32 wanted = (now & 0x00FF0000) | l2; // the same pad
+    if ((now & 0x00FFFFFF) != wanted) {
+        host::run(S.image + ENTER_LOCK, S.image + LOCK, 0);
+        host::run(S.image + SET_BUTTON, object, reinterpret_cast<uintptr_t>(&wanted));
+        host::run(S.image + LEAVE_LOCK, S.image + LOCK, 0);
+    }
+    const bool done = peek(object + PROMPT_BUTTON, &now, 4) && (now & 0xFFFF) == l2;
+    status("seat button", done ? fmt("L2, number %u, name %08X, state %04X", l2, name, S.l2_state) : std::string("not given: it stayed as it was"));
+    return done;
+}
+
+// Keeps ours where the others are. The menu floats next to someone: the game says where, a few times a second, and draws the
+// prompts of one place as one list. So ours gets the place of one of them.
+static void place_prompt()
+{
+    u64 places = 0, list = 0, place = 0;
+    u32 count = 0;
+    const char* how = "no place of its own, like the others";
+    if (image_base() != 0 && peek(S.image + PLACES, &places, 8) && peek(places + 0x7CB4, &count, 4) && peek(places + 0x7CB8, &list, 8))
+        for (u32 i = 0; i < std::min(count, 200u); i++) {
+            Buf<0xA0> one;
+            if (!peek(list + u64(i) * 8, &place, 8) || !peek(place, one.d, 0xA0) || (one.u(0x50) & 4) == 0)
+                continue;
+            if (std::find(std::begin(MENU_ROWS), std::end(MENU_ROWS), one.u(0x9C)) == std::end(MENU_ROWS))
+                continue;
+            for (u32 kind : {S.prompt_kind, S.drive_prompt > 0 ? CROSS_PROMPT : 0u}) {
+                if (kind == 0)
+                    continue;
+                call("PLAYER::_ALTER_PLAYER_ACTION_SET_COORDS", "u64,u64,u64,u64,u64,u64,v3->", {u64(kind), u64(0), u64(0), u64(0), u64(0), u64(0), Handle{one.q(0x40), one.u(0x48)}});
+                if (!S.placed)
+                    call("PLAYER::_ALTER_PLAYER_ACTION_SET_FLAG", "u64,u64,u64,u64,u64,u64,i32,b->", {u64(kind), u64(0), u64(0), u64(0), u64(0), u64(0), 4, false});
+            }
+            S.placed = true, how = "at the place of the others";
+            break;
+        }
+    status("seat place", how);
+}
+
+// A prompt of this kind the game has right now, except ours. 0 for none.
+static u64 find_prompt(u32 kind, u64 except = 0)
+{
+    u64 table = 0, object = 0;
+    Buf<0x38> t;
+    if (image_base() == 0 || !peek(S.image + PROMPTS, &table, 8) || !peek(table, t.d, 0x38))
+        return 0;
+    Buf<256> use;
+    for (u32 i = 0; i < 4096; i++) {
+        if (i % 64 == 0 && !peek(t.q(0x28) + u64(i) * 4, use.d, 256))
+            break;
+        u32 is = 0;
+        if ((t.u(0x30) & ~use.u(i % 64 * 4)) != 0 || !peek(t.q(0) + u64(i) * t.u(8) + 0x18, &object, 8) || object == 0)
+            continue;
+        if (object != except && peek(object + PROMPT_KIND, &is, 4) && is == kind)
+            return object;
+    }
+    return 0;
+}
+
+// Makes a prompt one of your partner's menu, as the menu does with its own.
+static void dress_prompt(int prompt, const char* words)
+{
+    call("PLAYER::_SET_PLAYER_ACTION_PROMPT_PROCESS_HASH", "i32,u32->", {prompt, player_is() == JASON ? LUCIA_PROMPTS : JASON_PROMPTS});
+    call("PLAYER::_SET_PLAYER_ACTION_PROMPT_LABEL", "i32,u32->", {prompt, static_cast<u32>(ANY_LABEL)});
+    Buf<64> text;
+    std::snprintf(reinterpret_cast<char*>(text.d), 64, "%s", words);
+    call("VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,buf->", {prompt, text});
+    for (u32 flag : IN_MENU)
+        call("PLAYER::_ADD_INTERACTION_OPTION_FLAG", "i32,u32->", {prompt, flag});
+}
+
+static int new_prompt(u32 kind, Handle my_ped)
+{
+    return call("PLAYER::_REGISTER_STANDALONE_INTERACTION", "i32,v3,h,v3,b,b,i32,b->i32", {kind, Handle{}, my_ped, Handle{}, true, false, 0, false}).i();
+}
+
+// Makes ours, with the L2 control that is next. The game must not have a prompt from the same definition: it would be the same row.
+static void next_prompt(Handle my_ped)
+{
+    for (; S.l2_try < std::size(L2); S.l2_try++) {
+        S.prompt_kind = 0;
+        for (u32 kind : PROMPT_KINDS)
+            if (S.prompt_kind == 0 && find_prompt(kind) == 0)
+                S.prompt_kind = kind;
+        if (S.prompt_kind == 0)
+            break;
+        S.l2_number = 0, S.placed = false, S.prompt = new_prompt(S.prompt_kind, my_ped), S.prompt_from = S.clock;
+        if (S.prompt != 0 && give_l2(S.prompt)) { // never one with another button
+            dress_prompt(S.prompt, S.prompt_words.c_str());
+            return;
+        }
+        remove_prompt();
+    }
+    S.prompt = -1, S.prompt_from = NEVER, S.draw_prompt = true;
+}
+
+static void add_prompt(Handle my_ped, const char* words)
+{
+    S.prompt_words = words, S.draw_prompt = false;
+    if (S.l2_try >= std::size(L2))
+        S.l2_try = 0; // what worked is kept
+    next_prompt(my_ped);
+}
+
+// The first word on a prompt is at 0x70: 1, or the game's reason not to have it. Then more of them, and flags.
+static std::string looks(u64 object)
+{
+    Buf<0x100> o;
+    if (object == 0 || !peek(object, o.d, 0x100))
+        return "gone";
+    return fmt("%08X: %d %d %d %d %d %d, flags %08X %08X %08X %08X %08X, button %d", o.u(0x24), o.i(0x70), o.i(0x74), o.i(0x78), o.i(0x7C), o.i(0x80), o.i(0x84), o.u(0x88), o.u(0x8C),
+        o.u(0xD0), o.u(0xD4), o.u(0xD8), [&] { u32 b = 0; peek(object + PROMPT_BUTTON, &b, 4); return static_cast<int>(b & 0xFFFF); }());
+}
+
+// Once: how ours differs from a row the game shows.
+static void compare(u64 mine, u64 theirs)
+{
+    constexpr u32 SIZE = 0xC00;
+    Buf<SIZE> a, b;
+    if (S.compared || mine == 0 || theirs == 0 || !peek(mine, a.d, SIZE) || !peek(theirs, b.d, SIZE))
+        return;
+    S.compared = true;
+    std::string line;
+    int lines = 0;
+    for (u32 at = 0x20; at < SIZE && lines < 40; at += 4) {
+        if (a.u(at) != b.u(at))
+            line += fmt(" %X:%X/%X", at, a.u(at), b.u(at));
+        if (line.size() > 150 || (at + 4 >= SIZE && !line.empty())) {
+            say("seat differs:" + line);
+            line.clear(), lines++;
+        }
+    }
+}
+
+// A moment after ours was made: does the game show it? If not, the next definition is tried, and after the last one it is drawn
+// in the corner.
+static void check_prompt(Handle my_ped)
+{
+    const bool shown = !call("PLAYER::_IS_INTERACTION_DISABLED", "i32->b", {S.prompt}).yes() && !call("PLAYER::_IS_INTERACTION_INACTIVE", "i32->b", {S.prompt}).yes();
+    const u64 object = prompt_object(S.prompt);
+    status("seat prompt", fmt("%s, made from %08X", shown ? "shown by the game" : "not shown", S.prompt_kind) + fmt(", L2 control %d", static_cast<int>(S.l2_try)));
+    if (shown)
+        return;
+    say("seat ours  " + looks(object));
+    for (u32 kind : MENU_ROWS)
+        if (const u64 other = find_prompt(kind, object); other != 0) {
+            say("seat theirs " + looks(other));
+            compare(object, other);
+        }
+    remove_prompt();
+    S.l2_try++;
+    next_prompt(my_ped);
+}
+
+// what you say
+
+// The lines of the game's own "Regroup" (story f_13905e, f_332d3c): what you say, what your partner answers.
+struct Lines { u32 ask, answer, answer_too; };
+constexpr Lines COME = {0x88AA3634, 0xD95C4C2E, 0xD95C4C2E}, COME_CHASED = {0x09770C1E, 0x0C2CD582, 0x5818D4A2}; // on foot
+constexpr Lines OUT = {0xC1887A1D, 0xD95C4C2E, 0xD95C4C2E}, OUT_CHASED = {0xEFB4ACD4, 0x0C2CD582, 0x5818D4A2}; // they sit in a vehicle
+
+constexpr Lines DRIVE = {0x4A3A54B2, 0xBD83D4B3, 0xBD83D4B3}; // "You drive" (f_2bc96a)
+
+static bool chased(Handle my_ped) { return call("LAW::IS_LAW_INCIDENT_ACTIVE", "h,i32,b->b", {my_ped, 0, false}).yes(); }
+static bool speaks(Handle ped) { return call("AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", {ped}).yes() || call("AUDIO::_IS_PED_IN_ANY_CONVERSATION", "h,i32->b", {ped, 0}).yes(); }
+
+// A line with the settings the game's scripts start from (shared f_1bb42). Whatever has no recording stays silent.
+static void speak(Handle ped, Handle to, u32 line, bool urgent)
+{
+    Buf<0x58> p; // the settings start at 8, behind the head of the script object they are in there
+    const auto put = [&](u32 at, u32 v) { std::memcpy(p.d + 8 + at, &v, 4); };
+    put(0x8, line), put(0x10, 0xFFFFFFFF), put(0x14, 0xA7D938A5);
+    put(0x18, urgent ? 3 : 1), put(0x1C, 4), put(0x20, 2);
+    std::memcpy(p.d + 8 + 0x24, &to, 16);
+    put(0x34, 2), put(0x38, 2), put(0x3C, 0x00010101);
+    say(fmt("seat: line %08X %s", line, call("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,buf->b", {ped, p}).yes() ? "said" : "not said"));
+}
+
+static void talk(Handle my_ped, Handle partner, const Lines& calm, const Lines& hurried)
+{
+    if (speaks(my_ped) || speaks(partner)) // the game doesn't interrupt either
+        return;
+    const bool urgent = chased(my_ped);
+    const Lines& lines = urgent ? hurried : calm;
+    speak(my_ped, partner, lines.ask, urgent);
+    S.speaker = partner, S.listener = my_ped, S.answer_from = S.clock + 0.7;
+    S.answer = std::fmod(S.clock, 2) < 1 ? lines.answer : lines.answer_too;
+}
+
+static void answer()
+{
+    if (S.answer == 0 || S.clock < S.answer_from)
+        return;
+    const bool here = alive(S.speaker) && alive(S.listener) && !in_cutscene() && !swapping();
+    if (here && speaks(S.listener) && S.clock < S.answer_from + 5)
+        return;
+    if (here && !speaks(S.speaker) && !speaks(S.listener))
+        speak(S.speaker, S.listener, S.answer, chased(S.listener));
+    S.answer = 0;
+}
+
+// the order
+
+// 20 seconds, as the game gives them, and more when it is a long way.
+static int get_in_time(Handle partner, Handle vehicle) { return GET_IN_TIME + static_cast<int>(std::max(0.0, apart(partner, vehicle) - 10) * 1000); }
+
+static void send_in(Handle my_ped, Handle partner, Handle vehicle)
+{
+    const double speed = chased(my_ped) ? 3.0 : apart(partner, vehicle) > 30 ? 2.0 : apart(partner, vehicle) > 7.5 ? 1.5 : 1.0; // run, jog, walk
+    call("TASK::TASK_ENTER_VEHICLE", "h,h,i32,i32,f32,i32->", {partner, vehicle, get_in_time(partner, vehicle), FRONT, speed, GET_IN_FLAGS});
+}
+
+static void order_seat(Handle my_ped, Handle partner)
+{
+    if (in_vehicle(partner) && seat_of(partner) != WHEEL) { // whoever sent them there
+        talk(my_ped, partner, OUT, OUT_CHASED);
+        const bool apart = host::get("seat_apart") || !follows(my_ped, partner);
+        if (S.seating)
+            end_seating("you called them out");
+        else
+            say("seat: you called them out");
+        S.call_out = true, S.mend_group = apart, S.mend_at = S.clock;
+        return;
+    }
+    const Handle vehicle = seat_vehicle(my_ped, partner); // the prompt may be a few seconds old
+    if (!has_place(vehicle, partner)) {
+        show("No free passenger seat in your last vehicle");
+        return;
+    }
+    const bool shuffle = sits_in(partner, vehicle), following = follows(my_ped, partner);
+    const bool was_apart = S.mend_at != NEVER || (S.seating && S.seating->apart); // by an order before this one
+    say(fmt("seat: ordered, %s, %s, your partner is %.1f m from the vehicle", shuffle ? "from the wheel" : "on foot", following ? "follows you" : "doesn't follow you", apart(partner, vehicle)));
+    if (following)
+        leave_group(my_ped, partner);
+    S.mend_at = NEVER;
+    if (shuffle)
+        call("TASK::TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT", "h,h,i32->", {partner, vehicle, FRONT});
+    else
+        send_in(my_ped, partner, vehicle);
+    talk(my_ped, partner, COME, COME_CHASED);
+    S.seating = Seating{vehicle, shuffle, S.clock, S.clock + get_in_time(partner, vehicle) / 1000.0, S.clock + ASK_AGAIN, following || was_apart};
+}
+
+// Sees to it that they get there, and that they wait there until you get in.
+static void follow_seating(Handle my_ped, Handle partner)
+{
+    Seating& s = *S.seating;
+    if (!alive(partner) || !alive(my_ped))
+        return end_seating("someone is dead or gone", 2);
+    if (!exists(s.vehicle) || !call("VEHICLE::IS_VEHICLE_DRIVEABLE", "h,b,b->b", {s.vehicle, false, false}).yes())
+        return end_seating("the vehicle is wrecked");
+    if (in_vehicle(my_ped))
+        return end_seating("you got in");
+    const bool in = sits_in(partner, s.vehicle);
+    const int seat = in ? seat_of(partner) : -3;
+    if (s.sat != NEVER) {
+        // Far from you the game sends them on their way again, a second or so after they sat down (1.8.6). So there they are told
+        // to sit still over and over, and if they got out all the same, to get back in. Not when you want something else of them,
+        // and not in a fight.
+        const double far = apart(my_ped, partner);
+        const bool hold = far > FAR_OFF && s.other == NEVER && !call("PED::IS_PED_IN_COMBAT", "h,h->b", {partner, Handle{}}).yes();
+        if (seat == FRONT && hold)
+            call("TASK::TASK_STAND_STILL", "h,i32->", {partner, -1});
+        if (seat != FRONT && !in && hold && s.back < 3) {
+            say(fmt("seat: your partner got out after %.1f seconds, %.0f m from you, back in", S.clock - s.sat, far));
+            s.back++, s.apart = true, s.sat = NEVER, s.shuffle = false, s.next = S.clock, s.by = S.clock + get_in_time(partner, s.vehicle) / 1000.0;
+            leave_group(my_ped, partner);
+            return;
+        }
+        if (seat != FRONT)
+            return end_seating(fmt("your partner %s after %.1f seconds", in ? fmt("moved to seat %d", seat).c_str() : "got out", S.clock - s.sat), 2);
+        if (s.other != NEVER && S.clock >= s.other)
+            return end_seating("you ordered something else");
+        return;
+    }
+    if (seat == FRONT) {
+        s.sat = S.clock;
+        if (s.shuffle)
+            S.moved_over = s.vehicle;
+        say(fmt("seat: your partner sits in the passenger seat after %.1f seconds, asked %d times", S.clock - s.from, s.asked));
+        call("TASK::TASK_STAND_STILL", "h,i32->", {partner, -1});
+        return;
+    }
+    if (s.other != NEVER)
+        return end_seating("you ordered something else", 2);
+    const bool taken = !call("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", {s.vehicle, FRONT}).yes();
+    const bool going = call("AITRANSPORT::IS_PED_ENTERING_TRANSPORT", "h,h,b->b", {partner, s.vehicle, false}).yes();
+    if (S.clock >= s.by || (taken && !going && S.clock >= s.next)) {
+        show("Your partner couldn't get into the passenger seat");
+        end_seating(fmt("not done after %.0f seconds, seat %s, asked %d times", S.clock - s.from, taken ? "taken" : "free", s.asked));
+    } else if (!s.shuffle && !in && !going && S.clock >= s.next) {
+        s.next = S.clock + ASK_AGAIN;
+        s.asked++;
+        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+        send_in(my_ped, partner, s.vehicle);
+    }
+}
+
+// "You drive" after they moved over. For the game that order still runs, so asking for it again does nothing. They go back to
+// the wheel and wait there, and the order goes on where it was.
+static void back_to_wheel(bool chosen)
+{
+    if (!S.moved_over.valid())
+        return;
+    const Handle my_ped = player_ped(), partner = partner_now();
+    const bool there = exists(S.moved_over) && alive(partner) && sits_in(partner, S.moved_over);
+    const int seat = there ? seat_of(partner) : -3;
+    if (!there || host::mission() || swapping() || in_vehicle(my_ped)) {
+        S.moved_over = Handle{}, S.wheel_by = NEVER;
+        return;
+    }
+    if (seat == WHEEL) {
+        say("seat: your partner is back at the wheel");
+        call("TASK::TASK_STAND_STILL", "h,i32->", {partner, -1});
+        S.moved_over = Handle{}, S.wheel_by = NEVER;
+    } else if (chosen && S.wheel_by == NEVER) {
+        if (!call("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", {S.moved_over, WHEEL}).yes())
+            return;
+        say("seat: back to the wheel");
+        S.seating.reset();
+        S.mend_at = NEVER; // the game has them follow you again when the order ends
+        S.wheel_by = S.clock + 6;
+        talk(my_ped, partner, DRIVE, DRIVE);
+        call("TASK::TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT", "h,h,i32->", {partner, S.moved_over, WHEEL});
+    } else if (S.wheel_by != NEVER && S.clock > S.wheel_by) {
+        say(fmt("seat: they didn't get back to the wheel, seat %d", seat));
+        S.wheel_by = NEVER;
+    }
+}
+
+static void offer_drive(Handle my_ped)
+{
+    if (!S.menu_open || S.prompt == 0 || !S.moved_over.valid() || S.drive_prompt != 0 || S.clock - S.menu_at < 0.25)
+        return;
+    const bool has = find_prompt(CROSS_PROMPT) != 0;
+    say(fmt("seat: \"You drive\" is %s", has ? "in the menu" : "not in the menu, the mod adds it"));
+    if (has) {
+        S.drive_prompt = -1;
+        return;
+    }
+    S.drive_prompt = new_prompt(CROSS_PROMPT, my_ped);
+    if (S.drive_prompt != 0)
+        dress_prompt(S.drive_prompt, "YOU DRIVE");
+    else
+        S.drive_prompt = -1;
+    S.placed = false;
+}
+
+static void sync_seat()
+{
+    S.part = "seat";
+    const bool right = host::pad_down("DPAD_RIGHT"), l2 = host::pad_down("LT"), pressed = l2 && !S.l2_down;
+    S.l2_down = l2;
+    if (!right)
+        S.right_from = NEVER;
+    else if (S.right_from == NEVER)
+        S.right_from = S.clock;
+    if (S.broken["seat"]) {
+        S.prompt = 0, S.menu_open = S.keep_l2 = S.draw_prompt = false, S.seating.reset();
+        return;
+    }
+    if (!S.on["seat"]) {
+        remove_prompt();
+        S.menu_open = S.keep_l2 = false;
+        if (S.seating)
+            end_seating("switched off");
+        mend();
+        return;
+    }
+    const bool effect = call("GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING", "u32->b", {MENU_OPEN[0]}).yes() || call("GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING", "u32->b", {MENU_OPEN[1]}).yes();
+    // On a controller it is open for as long as you hold the button: the effect may end before that, or fade after it.
+    const bool was = S.menu_open;
+    if (right)
+        S.right_at = S.clock;
+    S.menu_open = right ? was || effect : S.on_keys == 1 && S.clock - S.right_at > 1 && effect;
+    if (right && !S.menu_open && S.clock - S.right_from > 1)
+        status("seat menu", "D-pad right held for a second, but the menu's screen effect is not there");
+
+    if (S.menu_open && !was) {
+        status("seat menu", "open");
+        S.menu_at = S.clock;
+        const bool off = host::mission() || in_cutscene() || swapping() || !who(player_is());
+        const Handle my_ped = player_ped(), partner = partner_now();
+        const bool waiting = in_vehicle(partner) && seat_of(partner) != WHEEL;
+        std::string why;
+        if (off)
+            why = "not in missions and cutscenes";
+        else if (!exists(my_ped) || partner == my_ped || !alive(partner))
+            why = "your partner is not here";
+        else if (in_vehicle(my_ped))
+            why = "you are in a vehicle, the game has an order for that";
+        else if (l2)
+            why = "L2 was already down";
+        else if (!waiting && !exists(seat_vehicle(my_ped, partner)))
+            why = "the vehicle you used last is gone";
+        if (why.empty())
+            add_prompt(my_ped, waiting ? "GET OUT" : in_vehicle(partner) ? "MOVE OVER" : "PASSENGER SEAT");
+        status("seat", why.empty() ? "L2 offered" : "no L2: " + why);
+    } else if (S.menu_open && S.prompt != 0) {
+        const bool done = S.prompt > 0 && call("PLAYER::_GET_HAS_INTERACTION_BEEN_COMPLETED", "i32->b", {S.prompt}).yes();
+        const Handle my_ped = player_ped(), partner = partner_now();
+        if (pressed || done) {
+            say(fmt("seat: L2 (the button %s, the prompt %s)", tf(pressed), tf(done)));
+            remove_prompt();
+            S.keep_l2 = l2;
+            S.last_status.erase("seat");
+            if (exists(my_ped) && exists(partner))
+                order_seat(my_ped, partner);
+        } else if (S.prompt > 0) {
+            place_prompt();
+            if (!give_l2(S.prompt)) // the game may choose a button again, and Square is another order
+                remove_prompt(), S.l2_try++, next_prompt(my_ped);
+            if (S.prompt_from != NEVER && S.clock - S.prompt_from > 0.25) {
+                S.prompt_from = NEVER;
+                check_prompt(my_ped);
+            }
+        }
+    } else if (!S.menu_open && S.prompt != 0) {
+        remove_prompt();
+        S.last_status.erase("seat");
+        S.keep_l2 = l2;
+    }
+    const bool cross = host::pad_down("A"), chosen = S.menu_open && cross && !S.cross_down;
+    S.cross_down = cross;
+    back_to_wheel(chosen);
+    offer_drive(player_ped());
+    // Another order from the menu: the game sees to that one. If nothing comes of it, they follow you again.
+    bool other = false;
+    for (const char* button : {"A", "B", "X", "Y", "LB"})
+        other = other || host::pad_down(button);
+    if (S.menu_open && other && !S.other_down && S.seating && S.seating->other == NEVER) {
+        S.seating->other = S.clock + (S.seating->sat != NEVER ? 3 : 0);
+        say("seat: another button in the menu");
+    }
+    S.other_down = other;
+    if (!l2)
+        S.keep_l2 = false;
+    if (S.prompt != 0 || S.keep_l2) { // L2 is for the menu now, not for aiming
+        static const u32 AIM[] = {host::joaat("INPUT_AIM"), host::joaat("INPUT_INTERACT_LOCKON")};
+        for (u32 aim : AIM)
+            call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, aim, true});
+    }
+    if (S.seating && S.clock >= S.next_seating) {
+        S.next_seating = S.clock + 0.25;
+        if (host::mission() || swapping())
+            end_seating(host::mission() ? "a mission" : "you switch characters", 3);
+        else
+            follow_seating(player_ped(), partner_now());
+    }
+    answer();
+    mend();
+}
+
 // main ------------------------------------------------------------------------------------------
 
 static void reset()
@@ -2748,6 +3451,8 @@ static void mod_start()
     S.first_known = host::get("bottom_first");
     for (auto& [key, value] : S.on)
         value = host::get(key);
+    if (host::get("seat_apart")) // the mod or the game stopped while your partner waited in a car
+        S.mend_at = 5;
     make_menu();
     say(std::string("Better Crims ") + VERSION + " loaded");
 }
@@ -2774,10 +3479,11 @@ static void mod_tick(double dt)
     timed("wheel", sync_wheel);
     timed("first person", sync_first);
     timed("wall", sync_wall);
+    timed("seat", sync_seat);
     // the first seconds let VISE fetch the game's font and buttons; after that it only runs while something is drawn
-    if (S.kit_ok && (S.view || S.drawn || S.clock < 30)) {
-        S.drawn = S.view.has_value();
-        timed("drawing", [&] { S.kit_ok = ui::tick(dt, draw_wheel); });
+    if (S.kit_ok && (S.view || S.draw_prompt || S.drawn || S.clock < 30)) {
+        S.drawn = S.view.has_value() || S.draw_prompt;
+        timed("drawing", [&] { S.kit_ok = ui::tick(dt, draw_all); });
         if (!S.kit_ok)
             say("wheel: drawing failed, messages are used instead");
     }

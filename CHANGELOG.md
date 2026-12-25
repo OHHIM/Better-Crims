@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.7
+
+- Passenger seat: a new order in your partner's menu, on L2. It sends them to the passenger seat of the last car you used, moves them over when they are at the wheel, and calls them out again.
+
 ## 1.7.2
 
 - First person with R3: click the right stick while walking to switch between third and first person.

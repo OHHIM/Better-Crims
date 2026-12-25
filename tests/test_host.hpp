@@ -114,6 +114,17 @@ bool read(u64 at, void* to, size_t size, bool store)
     return b != nullptr;
 }
 
+bool starts(u64, const char*) { return true; }
+u64 run(u64 at, u64 a, u64 b)
+{
+    uint32_t v = 0;
+    if (b != 0)
+        std::memcpy(&v, reinterpret_cast<const void*>(b), 4);
+    field({"memory", "run"}); lua_pushnumber(L, static_cast<double>(at)); lua_pushnumber(L, static_cast<double>(a)); lua_pushnumber(L, v); run_lua(3, 1);
+    const u64 out = static_cast<u64>(lua_tonumber(L, -1));
+    lua_pop(L, 1);
+    return out;
+}
 void log(const std::string& line) { field({"log"}); lua_pushstring(L, line.c_str()); run_lua(1, 0); }
 double seconds() { field({"time", "clock"}); run_lua(0, 1); const double t = lua_tonumber(L, -1); lua_pop(L, 1); return t; }
 void subtitle(const std::string& text) { field({"subtitle", "show"}); lua_pushstring(L, text.c_str()); lua_pushnumber(L, 4000); run_lua(2, 0); }
@@ -183,6 +194,7 @@ void line(double x1, double y1, double x2, double y2, double thick, const Color&
 bool icon(const char* name, double x, double y, double w, double h, const Color& c) { kit("icon", true); lua_pushstring(L, name); numbers({x, y, w, h}); color(c); run_lua(6, 1); const bool yes = lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
 void text(const std::string& t, double x, double y, double size, const Color& c) { kit("text", false); lua_pushstring(L, t.c_str()); numbers({x, y}); lua_newtable(L); lua_pushnumber(L, size); lua_setfield(L, -2, "size"); color(c); lua_setfield(L, -2, "color"); run_lua(4, 0); }
 double cap_size(double cap) { kit("cap_size", true); lua_pushnumber(L, cap); run_lua(1, 1); const double v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
+void label(const std::string& t, double left, double top, double size) { text(t, left, top, size, {249, 249, 249, 1}); }
 double hint(const char* picture, const std::string& t, bool disabled, double right, double top)
 {
     kit("hints", false);

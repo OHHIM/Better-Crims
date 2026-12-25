@@ -273,6 +273,19 @@ bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out
 }
 
 bool read(u64 at, void* to, size_t size, bool) { return at >= 0x10000 && patch::get(reinterpret_cast<const u8*>(at), to, size); }
+bool starts(u64 at, const char* bytes)
+{
+    u8 is[32] = {};
+    const size_t n = std::strlen(bytes) / 2;
+    if (at < 0x10000 || n > sizeof is || !patch::get(reinterpret_cast<const u8*>(at), is, n))
+        return false;
+    const auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    for (size_t i = 0; i < n; i++)
+        if (is[i] != digit(bytes[i * 2]) * 16 + digit(bytes[i * 2 + 1]))
+            return false;
+    return true;
+}
+u64 run(u64 at, u64 a, u64 b) { return reinterpret_cast<u64 (*)(u64, u64)>(at)(a, b); }
 void log(const std::string& line) { log_line(line); }
 
 double seconds()
@@ -634,6 +647,15 @@ double hint(const char* picture, const std::string& words, bool disabled, double
             letters(words, left + dx, top + dy, size, EDGE, gap);
     letters(words, left, top, size, disabled ? OFF : WHITE, gap);
     return left - 17 * K;
+}
+
+void label(const std::string& words, double left, double top, double size)
+{
+    const double edge = 1.5 * K, gap = 1.3 * K;
+    for (const double dy : {-edge, edge})
+        for (const double dx : {-edge, edge})
+            letters(words, left + dx, top + dy, size, EDGE, gap);
+    letters(words, left, top, size, WHITE, gap);
 }
 
 bool tick(double dt, void (*draw)())
