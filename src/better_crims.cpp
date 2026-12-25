@@ -24,6 +24,7 @@
 #include <initializer_list>
 #include <map>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <utility>
@@ -60,6 +61,8 @@ template <size_t N> struct Buf {
     void set(size_t at, Handle v) { std::memcpy(d + at, &v, 16); }
     Guid guid(size_t at = 0) const { Guid g; std::memcpy(g.b.data(), d + at, 16); return g; }
 };
+
+using Record = Buf<256>;
 
 struct Arg {
     enum Kind { Num, Real, Entity, Memory } kind;
@@ -98,7 +101,8 @@ bool available();
 bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out, std::string& why);
 bool read(u64 at, void* to, size_t size, bool store);
 bool starts(u64 at, const char* bytes); // is that code of the game still what it was?
-u64 run(u64 at, u64 a, u64 b); // calls a function of the game
+u64 run(u64 at, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0); // calls a function of the game
+bool write(u64 at, const void* from, size_t size); // into the game, false when it did not work
 void log(const std::string& line);
 double seconds();
 void subtitle(const std::string& text);
@@ -135,10 +139,11 @@ bool icon(const char* name, double x, double y, double w, double h, const Color&
 void text(const std::string& text, double x, double y, double size, const Color& c); // centred, the heavy face, y is the capitals' top
 double cap_size(double cap);
 double hint(const char* picture, const std::string& text, bool disabled, double right, double top); // returns its left edge
+void plain(const std::string& text, double left, double top, double size, const Color& c); // from the left, without an edge
 void label(const std::string& text, double left, double top, double size); // like the words of a hint, from the left
 } // namespace ui
 
-constexpr const char* VERSION = "1.8.7";
+constexpr const char* VERSION = "1.9.20-rc.1";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -206,8 +211,12 @@ struct Outfit { u32 hash; u32 handle; bool saved; u32 number; };
 struct Worn { std::set<u64> items; int count = 0; bool hot = false; };
 struct Change { u32 character; double by; bool forced; bool waiting; int same; double load_by = 0, again = 0; }; // same: outfits in a row that changed nothing; load_by, again: clothes of it are being loaded
 struct Dressing { u32 character; Handle ped; Outfit outfit; std::optional<int> look; std::vector<u64> body; Change todo; double by; std::optional<Worn> before; std::optional<double> check_at; };
-struct Bag { Guid id; Handle entity; const char* where; int fill; };
-struct Handing { std::optional<Guid> id; bool forced; double by; std::optional<double> sent; std::set<Guid> theirs; std::string mine, why; };
+struct Bag { Guid id; Handle entity; const char* where; int fill; bool own = false; }; // own: a thing with an inventory of its own
+struct Handing { std::optional<Guid> id; bool forced; double by; std::optional<double> sent; std::set<Guid> theirs; std::string mine, why;     Guid gave = {}; // the bag on its way, and what was in it
+    int held = 0;
+    std::set<Guid> bags = {}; // yours, and since when they are the same
+    double steady = 0;
+};
 struct SeenBag { int fill; double at; };
 struct Stowing {
     Handle vehicle;
@@ -230,14 +239,92 @@ struct Masking { bool on; double by; std::vector<u32> seen{}; double since = 0; 
 
 struct Seating { Handle vehicle; bool shuffle; double from, by, next; bool apart = false; int asked = 1, back = 0; double sat = NEVER, other = NEVER; }; // apart: taken out of your group; other: when you ordered something else
 
+// Your partner empties a store. A thing is a till or a display case: its kind and its number there.
+struct Robbing {
+    u32 site;
+    double from, next = 0;
+    std::optional<std::pair<int, int>> now = std::nullopt; // what they are at
+    double since = 0; // when they were told, or last got something out
+    int left = 0, tries = 0, emptied = 0;
+    std::set<std::pair<int, int>> skipped = {}; // didn't work
+    double giving = NEVER, full_from = NEVER; // the bag: on its way to you since, full since
+    int gives = 0;
+    std::set<Guid> had = {}; // your bags before
+    int full = 0; // what was in it at first
+    double at = 0; // when they started on it
+    std::set<std::string> ways = {}; // for the log, each once
+    std::string way = {}, doing = {}; // their tasks now
+    double idle = NEVER; // since when nothing comes of it
+    std::map<std::pair<int, int>, int> visits = {}; // came to nothing so often
+    int in_bag = 0, last = 0, grabs = 0, bags_had = 0; // what is in their bag, what the last grab brought, how many of both
+    Guid bag = {}; // which one that is
+    int step = -1; // of the game's task
+    bool whole = false, outside = false; // the glass; where the game sends them
+    std::optional<std::array<float, 4>> spot = std::nullopt; // that place
+    double walking = NEVER; // since when they walk closer by themselves
+    double told = NEVER; // when the glass was told to break
+    std::deque<std::vector<u32>> grabbing = {}; // what the last grabs take; a new one can start before the one before is noticed
+    std::vector<u32> owed = {}; // what their bag has to get
+    double keeps = 0; // no handover before then: it didn't work, or you have no room
+    double moving = NEVER; // the full bag goes to their hand, since
+    int moves = 0; // tries
+    std::optional<Handle> held = std::nullopt; // the bag that must stay in their hand
+    std::set<std::pair<int, int>> noted = {}; // cases where a note was put right, for the log
+    int notes = 0; // and how often
+    int home = 0; // the interior they were in when they started
+    double out_since = NEVER; // out of the store
+    bool beyond = false; // the place the game sends them to is behind the case
+    std::map<std::pair<int, int>, int> direct = {}; // cases with no way there but through the street: 1 straight there next time, 2 done
+    std::optional<std::array<float, 4>> target = std::nullopt; // on their way straight there
+    double straight = NEVER; // since
+    std::optional<std::array<float, 4>> last_spot = std::nullopt; // the place for this case, also when the task is over
+    std::vector<u64> loot = {}; // where the notes of the loot in this case are
+    std::pair<int, int> loot_of = {-1, -1};
+    double next_loot = 0, next_people = 0;
+    bool rush = false; // told to hurry
+    int dropped = 0; // pieces, in the hurry
+    std::set<std::pair<int, int>> front = {}; // cases that didn't work from behind
+    double there = NEVER, first = NEVER, ended = NEVER; // for the log: at the case, the first thing taken, the last
+    bool ours = false, intact = false; // the game's task is at this case, not still at the one before; its glass was never broken
+    double got = NEVER, moved = NEVER, grab_at = NEVER, reach = NEVER; // when it was, when they first walked, when the grab they are at began
+    // The way to the other cases, measured while they are busy with this one, so that the next is known when they are done.
+    struct Leg { double front = -1, back = -1; bool over_front = false, over_back = false; }; // metres to walk to each side of the case, -1 is not known, FAR no way
+    std::map<std::pair<int, int>, Leg> legs = {};
+    std::vector<std::pair<std::pair<int, int>, bool>> to_ask = {}; // case, from behind
+    int asked = -1; // the game's number for the path it is looking for
+    double asked_at = 0;
+    std::array<float, 4> asked_to = {};
+    bool planned = false;
+    int capped = 0; // how fast they may walk now
+    // Over what stands in the way instead of around it. 0 not, 1 running at it, 2 climbing.
+    int hop = 0;
+    double hop_from = 0;
+    std::array<float, 4> hop_at = {}, hop_to = {}; // where it begins, and the place behind it
+    bool climbed = false;
+    int climbs = 0; // tries
+    std::set<std::pair<int, int>> hopped = {}; // once for each case
+    u32 swing = 0; // the melee action of their smash
+    bool planned_way = false; // the way to it was measured, so there is one
+    std::map<u64, double> through = {}; // who they can walk through, since
+    double swapping = NEVER; // since when the loot tells them to take a new bag, because theirs is full
+    u64 grab = 0, aim = 0; // the grab that was seen to, and what it is aimed at
+    std::string bags = {};
+};
+
 struct State {
-    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}, {"first", false}, {"seat", false}}; // off until you turn them on
+    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}, {"first", false}, {"seat", false}, {"rob", false}, {"debug", false}}; // off until you turn them on
     bool r3_down = true; // R3 while aiming
     int look = THIRD;
     bool optic = false;
     double aimed = NEVER, leave_first = NEVER, click_till = NEVER;
     bool wall = false; // right in front of you in first person: you can't shoot
     double next_wall = 0;
+    double next_watch = 0; // of your partner's bags
+    struct RushHint { bool on; };
+    std::optional<RushHint> rush_hint; // while you aim at your partner with empty hands
+    bool rush_down = true;
+    struct Side { u64 at; std::array<float, 2> was, is; std::pair<int, int> of; };
+    std::optional<Side> side; // the place for a case, turned to the other side of it
     int no_wall = 0;
     double l3_at = NEVER, r3_at = NEVER, click_at = NEVER, tap_from = NEVER; // left stick with the right one is Focus, not a click for the view
     bool game_down = false, blocking = false;
@@ -312,13 +399,13 @@ struct State {
     double right_from = NEVER, right_at = NEVER; // D-pad right: held since, last seen down
     u32 prompt_kind = 0; // the definition it is made from
     size_t l2_try = 0; // which of L2 it gets
-    uint16_t l2_state = 0;
+    int prompt_tries = 0;
+    std::set<u32> refused; // definitions that didn't work with it
     bool compared = false;
     int prompt = 0; // ours in your partner's menu, 0 when it isn't there
     std::string prompt_words;
     bool draw_prompt = false; // the game doesn't show it, so this draws it
     double prompt_from = NEVER;
-    bool placed = false; // the game was told where ours goes
     Handle moved_over; // the vehicle your partner drives by the game's order, while L2 had them move over
     int drive_prompt = 0; // "You drive" for them, when the game doesn't have it in the menu then
     bool cross_down = false;
@@ -332,7 +419,31 @@ struct State {
     std::optional<Seating> seating;
     bool call_out = false, mend_group = true;
     double mend_at = NEVER; // when to see to it that your partner follows you again
-    double next_seating = 0;
+    double next_seating = 0, rows_at = NEVER;
+    // rob the place
+    bool menu_opened = false, r2_down = true, keep_r2 = false;
+    int rob_tries = 0;
+    size_t rob_row = 0; // which of the rows it is made from
+    u32 r2_number = 0;
+    int rob_prompt = 0;
+    double rob_from = NEVER;
+    // what it is doing, on the screen
+    struct Note { double at; std::string text; };
+    std::deque<Note> notes;
+    std::vector<std::string> facts;
+    struct Mark { float at[3]; std::string text; int look; }; // look: 0 a case, 1 the one they are at, 2 put off, 3 skipped, 4 where they walk to
+    std::vector<Mark> marks;
+    struct Spot { float x = 0, y = 0; std::string text; int look = 0; }; // on the screen; look: 4 the way, 5 the straight line
+    std::vector<Spot> spots;
+    double next_facts = 0;
+    bool debug_key = true;
+    std::vector<std::array<float, 4>> way_points;
+    std::string path_text;
+    int path = -1;
+    double path_from = NEVER;
+    std::optional<Robbing> robbing;
+    struct Limit { u64 at; u32 was, is; size_t size; };
+    std::vector<Limit> limits; // of the game's, raised for one grab
     // main
     double next_trunk = 0, next_clothes = 0, next_loot = 0, next_boot = 0, slow_after = 0, next_stats = 10;
     u32 played = 0;
@@ -344,6 +455,14 @@ static void say(const std::string& text)
 {
     if (S.queue.size() < 300)
         S.queue.push_back(("[BC] " + text).substr(0, 250));
+    if (S.on["debug"]) {
+        static const char* TELLING[] = {"rob: ordered", "rob: over", "rob: nothing comes", "the glass", "their bag is full", "handing you", "rob: you have the bag", "rob: another bag", "can't hand", "sends them outside", "didn't happen", "did not happen", "loot: you filled", "loot: waiting", "loot: handing", "loot: your partner has"};
+        if (std::any_of(std::begin(TELLING), std::end(TELLING), [&](const char* t) { return text.find(t) != std::string::npos; })) {
+            S.notes.push_back({S.clock, text.substr(text.find(": ") + 2, 74)});
+            if (S.notes.size() > 5)
+                S.notes.pop_front();
+        }
+    }
 }
 
 // Why the mod is or isn't acting, logged when it changes.
@@ -777,10 +896,10 @@ constexpr double ROW_TOP = 1029, ROW_LEFT = 885;
 // Words with the button on their right, in the game's look. The game has its own Xbox buttons. It has no others: VODKA draws the
 // PlayStation ones and the keys itself, so they are drawn here too, the PlayStation ones with VODKA's proportions. Returns where
 // the next one ends.
-static double draw_hint(const char* text, double right, const std::string& picture, bool lit)
+static double draw_hint(const char* text, double right, const std::string& picture, bool lit, double top = ROW_TOP)
 {
-    const double left = ui::hint(picture.c_str(), text, !lit, right, ROW_TOP);
-    const double x = right - 15, y = ROW_TOP + 9;
+    const double left = ui::hint(picture.c_str(), text, !lit, right, top);
+    const double x = right - 15, y = top + 9;
     const Color& color = lit ? WHITE : OFF;
     if (picture == "triangle") { // as the game's: a light disc in a dark ring, with a dark sign
         ui::shape("circle", x - 15, y - 15, 30, 30, INK);
@@ -843,9 +962,19 @@ static void draw_wheel()
 }
 
 // The row of the passenger seat in your partner's menu, in the look of the others: button, words.
+static void draw_debug();
 static void draw_all()
 {
     draw_wheel();
+    draw_debug();
+    if (S.rush_hint)
+    { // over HAND OVER BAG, in line with it: its button is 54 from the edge, at 969 (measured in a picture)
+        const double x = ui::width() - 54, y = 917;
+        ui::hint("", S.rush_hint->on ? "SLOW DOWN" : "RUSH", false, x + 17, y - 9.5);
+        ui::round_rect(x - 17, y - 14, 34, 28, 7, INK);
+        ui::round_rect(x - 15, y - 12, 30, 24, 5, WHITE);
+        ui::text(S.button == "y" ? "RT" : "R2", x, y - 7, ui::cap_size(14), INK);
+    }
     if (!S.draw_prompt || S.prompt == 0)
         return;
     const double x = ui::width() - 249, y = 935; // over the two faces, in line with the R1 beside them
@@ -904,7 +1033,6 @@ constexpr u32 NODE = 0x4F31C2D3; // a character in the inventory
 static u32 node_slot(u32 character) { return character == JASON ? 0xD07C7F8D : 0xDEA71BFA; }
 constexpr u32 WARDROBE = 0x350BCC77, WARDROBE_SLOT = 0x3DABBFA7;
 constexpr u32 LOCKER = 0x7A2BBA25, LOCKER_SLOT = 0x7A78C04D; // the guns a character owns, carried or in the trunk
-using Record = Buf<256>;
 
 static std::vector<Record> children(int inventory, const Record& record)
 {
@@ -1940,7 +2068,7 @@ static int size_of(u32 item)
     return S.size_known[item] = size;
 }
 
-static std::optional<Bag> read_bag(Handle entity, const char* where)
+static std::optional<Bag> read_bag(Handle entity, const char* where, bool with_own = false)
 {
     if (!exists(entity))
         return std::nullopt;
@@ -1950,9 +2078,18 @@ static std::optional<Bag> read_bag(Handle entity, const char* where)
     Buf<16> inventory;
     Guid guid;
     call("ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY", "h,buf,buf->", {entity, inventory, guid});
-    if (guid.empty())
-        return std::nullopt;
-    const int inv = inventory.i(0);
+    int inv = inventory.i(0);
+    const bool own = guid.empty();
+    if (own) { // no item of who carries it: a character the game plays has a bag with an inventory of its own, as one on the floor
+        if (!with_own)
+            return std::nullopt;
+        inv = call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_OBJECT", "h->i32", {entity}).i(-1);
+        if (inv == -1 || inv == 0)
+            return std::nullopt;
+        call("INVENTORY::_INVENTORY_IS_INVENTORY_ROOT_GUID", "i32,buf->", {inv, guid}); // gives it
+        if (guid.empty())
+            return std::nullopt;
+    }
     const Ret kinds = call("INVENTORY::INVENTORY_GET_CHILDREN_IN_SLOT_COUNT", "i32,buf,u32->i32", {inv, guid, LOOT_SLOT});
     if (!kinds.ok)
         return std::nullopt;
@@ -1962,21 +2099,39 @@ static std::optional<Bag> read_bag(Handle entity, const char* where)
         if (call("INVENTORY::_INVENTORY_GET_CHILDREN_IN_SLOT_ITEM", "i32,buf,u32,i32,buf->b", {inv, guid, LOOT_SLOT, i, item}).yes())
             fill += size_of(item.u(0x10)) * item.i(0x30);
     }
+    if (own && fill == 0) { // not in the place a player's bag has for loot: wherever it is in there
+        std::string in;
+        std::vector<std::pair<Guid, int>> look = {{guid, 0}};
+        for (size_t n = 0; n < look.size() && look.size() < 100; n++)
+            for (int i = 0; i < 64; i++) {
+                Record item;
+                auto [parent, deep] = look[n];
+                if (!call("INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD", "i32,buf,i32,buf->b", {inv, parent, i, item}).yes())
+                    break;
+                const int many = std::max(1, item.i(0x30));
+                fill += size_of(item.u(0x10)) * many;
+                if (in.size() < 170)
+                    in += fmt(" %d:%08X in %08X x%d", deep, item.u(0x10), item.u(0x24), item.i(0x30));
+                if (deep < 3)
+                    look.push_back({item.guid(), deep + 1});
+            }
+        status("bag inside", in.empty() ? "nothing" : fmt("%.1f%%", percent(fill)) + in);
+    }
     Buf<64> record;
     if (call("INVENTORY::INVENTORY_GET_INVENTORY_ITEM", "i32,buf,buf,b->b", {inv, guid, record, false}).yes())
         S.bag_items.insert(record.u(0x10));
-    return Bag{guid, entity, where, fill};
+    return Bag{guid, entity, where, fill, own};
 }
 
-static std::vector<Bag> bags_of(std::optional<Handle> ped)
+static std::vector<Bag> bags_of(std::optional<Handle> ped, bool with_own = false)
 {
     std::vector<Bag> list;
     if (!ped)
         return list;
     const std::optional<Bag> all[] = {
-        read_bag(call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND", "h->h", {*ped}).h(), "left hand"),
-        read_bag(call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND", "h->h", {*ped}).h(), "right hand"),
-        read_bag(call("ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT", "h,u32->h", {*ped, DUFFLE_BACK}).h(), "back"),
+        read_bag(call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND", "h->h", {*ped}).h(), "left hand", with_own),
+        read_bag(call("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND", "h->h", {*ped}).h(), "right hand", with_own),
+        read_bag(call("ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT", "h,u32->h", {*ped, DUFFLE_BACK}).h(), "back", with_own),
     };
     for (const auto& bag : all)
         if (bag)
@@ -2003,6 +2158,17 @@ static bool can_give_now(Handle from, Handle to) { return call("TASK::_IS_HANDOV
 static bool interruptible(Handle ped) { return call("TASK::_IS_LOOT_TASK_INTERRUPTIBLE", "h,b->b", {ped, true}).yes(); }
 static void give(Handle from, Handle to) { call("TASK::_HANDOVER_ITEM_TO_PED", "h,h,i32->", {from, to, A_BAG}); }
 
+constexpr double THROW = 5; // metres
+static std::optional<Handle> show_bag(Handle ped);
+static bool back_taken(Handle ped) { return show_bag(ped).has_value(); }
+static std::set<Guid> bag_list_ids(const std::vector<Bag>& bags)
+{
+    std::set<Guid> ids;
+    for (const Bag& b : bags)
+        ids.insert(b.id);
+    return ids;
+}
+
 static void hand_over(Handle my_ped, std::optional<Handle> partner_ped, const std::vector<Bag>& mine)
 {
     Handing& h = *S.handing;
@@ -2015,6 +2181,16 @@ static void hand_over(Handle my_ped, std::optional<Handle> partner_ped, const st
                 return;
             }
         }
+        if (std::none_of(mine.begin(), mine.end(), [&](const Bag& b) { return b.id == h.gave; })) { // in the air, or on the floor
+            if (S.clock < *h.sent + 4)
+                return;
+            say(fmt("loot: the bag is gone from you and your partner doesn't have it after %.1f seconds: it fell. Not tried again", S.clock - *h.sent));
+            S.handing.reset();
+            return;
+        }
+        for (const Bag& b : mine) // in the air it is still yours, with nothing in it (seen in game)
+            if (b.id == h.gave && b.fill < h.held && S.clock < *h.sent + 4)
+                return;
         // While you are busy the game can drop it without a word (seen in game, in a robbery). Then ask again.
         const Ret state = task_state(my_ped);
         if (S.clock < *h.sent + (under_way(state) ? ARRIVE : STARTED))
@@ -2035,10 +2211,18 @@ static void hand_over(Handle my_ped, std::optional<Handle> partner_ped, const st
         why = "you have no stash bag";
     else if (h.id && std::strcmp(bag->where, "back") == 0 && another)
         why = "you already took out another bag"; // the game picks the one in your hand, and that one is not full
+    else if (h.bags != bag_list_ids(mine))
+        h.bags = bag_list_ids(mine), h.steady = S.clock, why = "your bags just changed"; // while you loot, a new one comes to your hand
+    else if (S.clock - h.steady < 1)
+        why = "your bags just changed";
     else if (!partner_ped)
         why = "your partner is not with you";
     else if (!may_give(my_ped, *partner_ped))
         why = "your partner can't take another bag";
+    else if (back_taken(*partner_ped))
+        why = "your partner has a bag of their own on their back"; // yours would fall to the floor (seen in game)
+    else if (apart(my_ped, *partner_ped) > THROW)
+        why = "your partner is too far away";
     else if (!can_give_now(my_ped, *partner_ped))
         why = "not possible right now";
     else if (!interruptible(my_ped))
@@ -2060,7 +2244,7 @@ static void hand_over(Handle my_ped, std::optional<Handle> partner_ped, const st
     const double metres = apart(my_ped, *partner_ped);
     for (const Bag& b : bags_of(partner_ped))
         h.theirs.insert(b.id);
-    h.sent = S.clock;
+    h.sent = S.clock, h.gave = bag->id, h.held = bag->fill;
     h.mine = bag_list(mine);
     say(fmt("loot: handing over a bag, you have: %s, partner at %.1f m", h.mine.c_str(), metres));
     give(my_ped, *partner_ped);
@@ -2337,9 +2521,8 @@ static void put_in_boot(std::optional<Handle> partner_ped)
 // The vehicles near you, nearest first, found the way the game's scripts do it (gamemodes f_2470c7): the game puts the vehicles
 // around a point in a set, the set is read and thrown away.
 // Never use VEHICLE::GET_CLOSEST_VEHICLE for this: it crashed the game (1.1.0, 24 Dec 2026), and the game's scripts don't use it.
-static std::vector<Handle> vehicles_near(Handle my_ped, double metres)
+static std::vector<Handle> things_near(Handle my_ped, double metres, int kind)
 {
-    constexpr int VEHICLES = 2;
     std::vector<Handle> list;
     const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {my_ped, true});
     if (!here.ok)
@@ -2348,7 +2531,7 @@ static std::vector<Handle> vehicles_near(Handle my_ped, double metres)
     if (!set.ok || !call("ITEMSETS::IS_ITEMSET_VALID", "i32->b", {set.i()}).yes())
         return list;
     std::vector<std::pair<double, Handle>> found;
-    const int many = std::min(call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", {here.h(), metres, set.i(), VEHICLES}).i(), 32);
+    const int many = std::min(call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", {here.h(), metres, set.i(), kind}).i(), 32);
     for (int i = 0; i < many; i++) {
         const Ret item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", {i, set.i()});
         if (!item.ok || !call("MISC::_DOES_ITEM_HAVE_VALID_BASE", "i32->b", {item.i()}).yes())
@@ -2364,6 +2547,8 @@ static std::vector<Handle> vehicles_near(Handle my_ped, double metres)
         list.push_back(vehicle);
     return list;
 }
+
+static std::vector<Handle> vehicles_near(Handle my_ped, double metres) { return things_near(my_ped, metres, 2); }
 
 static Handle nearest_boot(Handle my_ped)
 {
@@ -2486,6 +2671,8 @@ static void make_menu()
     host::menu_action("stowbag", "Partner stows their bags now", "Your partner puts their stash bags in the boot of the vehicle nearest to you.");
     host::menu_toggle("first", "First person with R3", "Click R3 to go to first person and back. While you aim it goes round: third person, down the sights or scope, first person. Hold R3 to look behind.", S.on["first"]);
     host::menu_toggle("seat", "Send partner to the passenger seat", "Hold D-pad right for your partner's menu and press L2: they get into the passenger seat of the last car you used and wait for you. L2 again: they get out. Not in missions.", S.on["seat"]);
+    host::menu_toggle("rob", "Tell your partner to rob the place", "In a store, hold D-pad right for your partner's menu and press R2: they empty the display cases and tills into their stash bag until nothing is left, and hand you the bag when it is full. R2 again, or any other order: they stop. Not in missions.", S.on["rob"]);
+    host::menu_toggle("debug", "Show what your partner is doing in a robbery", "For testing: the order, the case they are at, their way there, their tasks and their bag, on the screen. F7 does the same. Off again after a restart.", S.on["debug"]);
     host::menu_end();
 }
 
@@ -2604,13 +2791,14 @@ static void sync_first()
     if (aiming) {
         S.tap_from = NEVER;
     } else if (S.tap_from != NEVER) {
-        const bool free = !in_vehicle(ped) && !in_cutscene() && !swapping() && !any_wheel();
+        const bool free = !in_cutscene() && !swapping() && !any_wheel();
         if (!free || S.clock - S.tap_from > 0.3) {
             S.tap_from = NEVER; // held: look behind
             say(free ? "first: R3 held, that is look behind" : "first: R3 not used here");
         } else if (!down) { // never block INPUT_LOOK_BEHIND meanwhile: the game only starts it on a fresh press
             S.tap_from = NEVER;
-            go_to(S.look == FIRST ? THIRD : FIRST, ", not aiming");
+            const bool drives = in_vehicle(ped); // there the game can have changed the view by itself
+            go_to((drives ? in_first() : S.look == FIRST) ? THIRD : FIRST, drives ? ", in a vehicle" : ", not aiming");
             S.leave_first = S.look == THIRD ? S.clock + 0.4 : NEVER;
             S.click_till = S.click_at = NEVER;
         }
@@ -2728,7 +2916,12 @@ static void sync_wall()
 // and is put back into it when you get in or want something else.
 constexpr u32 SPARE_PROMPT = 0x61B352B4; // INPUT_SCRIPT_RLEFT
 // Which definitions to make ours from: a row the menu has itself but doesn't use at the moment, else the spare.
-constexpr u32 PROMPT_KINDS[] = {0x2FE1502C, 0x4556828D, SPARE_PROMPT};
+constexpr u32 L1_ROW = 0x4556828D;
+// The order to rob is on R2: the game has a row for it and doesn't use it in this menu (L1 is "take weapon", R1 changes character). If it doesn't show,
+// another row is made into one.
+constexpr u32 ROB_ROWS[] = {0x0649069F, SPARE_PROMPT, L1_ROW};
+constexpr u32 R2_NAMES[] = {0x9F545861, 0x07B8BEAF}; // INPUT_CONTEXT_RT; the row's own is switched off there (seen in game)
+constexpr u32 PROMPT_KINDS[] = {0x2FE1502C, SPARE_PROMPT, L1_ROW};
 // Controls that are L2, best first, by the name in the game's list and the one scripts use: INPUT_CONTEXT_LT, INPUT_SCRIPT_LT,
 // INPUT_FRONTEND_LT. A row whose control is switched off is refused (0x36D9460, reason 20), and the menu leaves these off.
 constexpr u32 L2[][2] = {{0x9E904270, 0xC13A6564}, {0xE18A79DA, 0x2B314A1E}, {0x373DADF5, 0x51104035}};
@@ -2840,13 +3033,29 @@ static bool has_place(Handle vehicle, Handle partner)
     return !driver.valid() || driver == partner; // not next to a stranger
 }
 
-// Which vehicle L2 is about: the one your partner drives, else always the one you used last, wherever it is.
+// Which vehicle L2 is about: the one your partner drives, else always the one you used last, wherever it is. Only when that one is
+// gone: the nearest of yours, or the nearest one you stand by.
 static Handle seat_vehicle(Handle my_ped, Handle partner)
 {
     if (in_vehicle(partner))
         return seat_of(partner) == WHEEL ? call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", {partner, false}).h() : Handle{};
     const Handle last = call("PED::_GET_LAST_VEHICLE_PED_WAS_USING", "h->h", {my_ped}).h();
-    return exists(last) ? last : call("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h").h();
+    if (exists(last))
+        return last;
+    if (const Handle other = call("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h").h(); exists(other))
+        return other;
+    constexpr u32 YOURS = 0x1857A152; // the mark the game puts on your own vehicles
+    Handle best{};
+    std::pair<bool, double> how{true, 0};
+    for (const Handle& vehicle : vehicles_near(my_ped, 40)) {
+        const double way = apart(my_ped, vehicle);
+        const bool yours = call("MAP::GET_BLIP_FROM_ENTITY", "h,u32->i32", {vehicle, YOURS}).i() != 0;
+        if (way < 0 || (!yours && way > 10) || !has_place(vehicle, partner))
+            continue;
+        if (const std::pair<bool, double> now{!yours, way}; !best.valid() || now < how)
+            best = vehicle, how = now;
+    }
+    return best;
 }
 
 // the prompt
@@ -2875,80 +3084,54 @@ static u64 prompt_object(int prompt)
     return peek(t.q(0) + u64(index) * t.u(8) + 0x18, &object, 8) ? object : 0;
 }
 
-// Gives our prompt L2. Only if everything there is as it should be.
-static bool give_l2(int prompt)
+// Gives a prompt of ours another button, by the names of its control, and switches that control on for this frame. Only if
+// everything there is as it should be.
+static bool give_button(int prompt, u32 made_from, const u32 (&names)[2], u32& number, const char* part)
 {
     const u64 object = prompt_object(prompt);
-    u32 kind = 0, now = 0, name = 0, l2 = 0;
+    u32 kind = 0, now = 0, name = 0;
     u64 list = 0;
-    const auto name_of = [&](u32 number) { return peek(list + u64(number) * CONTROL_SIZE + CONTROL_NAME, &name, 4) ? name : 0; };
-    if (object == 0 || !peek(object + PROMPT_KIND, &kind, 4) || !peek(object + PROMPT_BUTTON, &now, 4) || kind != S.prompt_kind) {
-        status("seat button", fmt("not given: prompt %s, kind %08X", object ? "found" : "not found", kind));
+    const auto name_of = [&](u32 at) { return peek(list + u64(at) * CONTROL_SIZE + CONTROL_NAME, &name, 4) ? name : 0; };
+    const auto is_it = [&](u32 at) { return name_of(at) == names[0] || name == names[1]; };
+    if (object == 0 || !peek(object + PROMPT_KIND, &kind, 4) || !peek(object + PROMPT_BUTTON, &now, 4) || kind != made_from) {
+        status(part, fmt("not given: prompt %s, kind %08X", object ? "found" : "not found", kind));
         return false;
     }
     for (const auto& code : GAME_CODE)
         if (!host::starts(S.image + code.at, code.bytes)) {
-            status("seat button", fmt("not given: other code at %X", static_cast<u32>(code.at)));
+            status(part, fmt("not given: other code at %X", static_cast<u32>(code.at)));
             return false;
         }
     const u64 controls = host::run(S.image + GET_CONTROLS, 0, 0);
-    const u32 square = now & 0xFFFF;
-    if (controls == 0 || !peek(controls + 0x308, &list, 8) || name_of(square) == 0) {
-        status("seat button", fmt("not given: controls %s, number %u is %08X", controls ? "found" : "not found", square, name));
+    const u32 before = now & 0xFFFF;
+    if (controls == 0 || !peek(controls + 0x308, &list, 8) || name_of(before) == 0) {
+        status(part, fmt("not given: controls %s, number %u is %08X", controls ? "found" : "not found", before, name));
         return false;
     }
-    const auto is_l2 = [&](u32 number) { return name_of(number) == L2[S.l2_try][0] || name == L2[S.l2_try][1]; };
-    if (S.l2_number == 0 || !is_l2(S.l2_number)) {
-        S.l2_number = 0;
-        for (u32 i = 1; i < MOST_CONTROLS && S.l2_number == 0; i++)
-            if (is_l2(i))
-                S.l2_number = i;
+    if (number == 0 || !is_it(number)) {
+        number = 0;
+        for (u32 i = 1; i < MOST_CONTROLS && number == 0; i++)
+            if (is_it(i))
+                number = i;
     }
-    l2 = S.l2_number;
-    if (l2 == 0) {
-        status("seat button", fmt("not given: L2 control %d is not among the controls", static_cast<int>(S.l2_try)));
+    if (number == 0) {
+        status(part, fmt("not given: %08X is not among the controls", names[0]));
         return false;
     }
-    name_of(l2);
+    name_of(number);
     call("PAD::ENABLE_CONTROL_ACTION", "i32,u32,b->", {0, name, true}); // for this frame
-    peek(list + u64(l2) * CONTROL_SIZE + 0x115, &S.l2_state, 2); // on, and why it is off
-    const u32 wanted = (now & 0x00FF0000) | l2; // the same pad
+    const u32 wanted = (now & 0x00FF0000) | number; // the same pad
     if ((now & 0x00FFFFFF) != wanted) {
         host::run(S.image + ENTER_LOCK, S.image + LOCK, 0);
         host::run(S.image + SET_BUTTON, object, reinterpret_cast<uintptr_t>(&wanted));
         host::run(S.image + LEAVE_LOCK, S.image + LOCK, 0);
     }
-    const bool done = peek(object + PROMPT_BUTTON, &now, 4) && (now & 0xFFFF) == l2;
-    status("seat button", done ? fmt("L2, number %u, name %08X, state %04X", l2, name, S.l2_state) : std::string("not given: it stayed as it was"));
+    const bool done = peek(object + PROMPT_BUTTON, &now, 4) && (now & 0xFFFF) == number;
+    status(part, done ? fmt("number %u, name %08X", number, name) : std::string("not given: it stayed as it was"));
     return done;
 }
 
-// Keeps ours where the others are. The menu floats next to someone: the game says where, a few times a second, and draws the
-// prompts of one place as one list. So ours gets the place of one of them.
-static void place_prompt()
-{
-    u64 places = 0, list = 0, place = 0;
-    u32 count = 0;
-    const char* how = "no place of its own, like the others";
-    if (image_base() != 0 && peek(S.image + PLACES, &places, 8) && peek(places + 0x7CB4, &count, 4) && peek(places + 0x7CB8, &list, 8))
-        for (u32 i = 0; i < std::min(count, 200u); i++) {
-            Buf<0xA0> one;
-            if (!peek(list + u64(i) * 8, &place, 8) || !peek(place, one.d, 0xA0) || (one.u(0x50) & 4) == 0)
-                continue;
-            if (std::find(std::begin(MENU_ROWS), std::end(MENU_ROWS), one.u(0x9C)) == std::end(MENU_ROWS))
-                continue;
-            for (u32 kind : {S.prompt_kind, S.drive_prompt > 0 ? CROSS_PROMPT : 0u}) {
-                if (kind == 0)
-                    continue;
-                call("PLAYER::_ALTER_PLAYER_ACTION_SET_COORDS", "u64,u64,u64,u64,u64,u64,v3->", {u64(kind), u64(0), u64(0), u64(0), u64(0), u64(0), Handle{one.q(0x40), one.u(0x48)}});
-                if (!S.placed)
-                    call("PLAYER::_ALTER_PLAYER_ACTION_SET_FLAG", "u64,u64,u64,u64,u64,u64,i32,b->", {u64(kind), u64(0), u64(0), u64(0), u64(0), u64(0), 4, false});
-            }
-            S.placed = true, how = "at the place of the others";
-            break;
-        }
-    status("seat place", how);
-}
+static bool give_l2(int prompt) { return give_button(prompt, S.prompt_kind, L2[S.l2_try], S.l2_number, "seat button"); }
 
 // A prompt of this kind the game has right now, except ours. 0 for none.
 static u64 find_prompt(u32 kind, u64 except = 0)
@@ -2968,6 +3151,58 @@ static u64 find_prompt(u32 kind, u64 except = 0)
             return object;
     }
     return 0;
+}
+
+// Keeps ours where the others are. Whether a row floats next to your partner or stands in the corner is a flag the game keeps for
+// every kind of row (story f_8eb15 sets or clears it for its own). It stays on a kind from the last time, so ours is put right here.
+static u64 row_record(u32 kind)
+{
+    u64 places = 0, table = 0, node = 0, record = 0;
+    u32 size = 0, key = 0;
+    if (image_base() == 0 || !peek(S.image + PLACES, &places, 8) || !peek(places + 0x7CD0, &table, 8) || !peek(places + 0x7CD8, &size, 4) || size == 0 || !peek(table + u64(kind % size) * 8, &node, 8))
+        return 0;
+    for (int i = 0; i < 64 && node != 0 && peek(node, &key, 4); i++) { // as the game looks it up (0x504440)
+        if (key == kind)
+            return peek(node + 8, &record, 8) ? record : 0;
+        if (!peek(node + 0x10, &node, 8))
+            break;
+    }
+    return 0;
+}
+
+static void place_prompt()
+{
+    constexpr u32 FLOATS = 4, HOLD = 0x98E6E599; // the row of D-pad right itself is always in the corner
+    constexpr u64 SPOT = 0x40, FLAGS = 0x50;
+    std::optional<bool> floats;
+    float at[3] = {};
+    for (u32 kind : MENU_ROWS) {
+        const bool mine = (S.prompt > 0 && kind == S.prompt_kind) || (S.rob_prompt > 0 && kind == ROB_ROWS[S.rob_row]) || (S.drive_prompt > 0 && kind == CROSS_PROMPT);
+        u32 flags = 0;
+        if (const u64 record = kind == HOLD || mine || find_prompt(kind) == 0 ? 0 : row_record(kind); record != 0 && peek(record + FLAGS, &flags, 4)) {
+            floats = (flags & FLOATS) != 0;
+            peek(record + SPOT, at, 12);
+            break;
+        }
+    }
+    status("seat place", !floats ? "none of the game's rows to go by" : fmt("%s, like the others, at %.0f %.0f %.0f", *floats ? "floating" : "in the corner", at[0], at[1], at[2]));
+    const bool wanted = floats.value_or(true);
+    for (u32 kind : {S.prompt > 0 ? S.prompt_kind : 0u, S.drive_prompt > 0 ? CROSS_PROMPT : 0u, S.rob_prompt > 0 ? ROB_ROWS[S.rob_row] : 0u}) {
+        if (kind == 0)
+            continue;
+        u32 flags = 0;
+        const u64 record = row_record(kind);
+        if (record == 0 || !peek(record + FLAGS, &flags, 4) || ((flags & FLOATS) != 0) != wanted) {
+            if (wanted)
+                call("PLAYER::_ALTER_PLAYER_ACTION_SET_FLAG", "u64,u64,u64,u64,u64,u64,i32,b->", {u64(kind), u64(0), u64(0), u64(0), u64(0), u64(0), static_cast<int>(FLOATS), false});
+            else
+                call("PLAYER::_ALTER_PLAYER_ACTION_CLEAR_FLAG", "u64,u64,u64,u64,u64,u64,i32->", {u64(kind), u64(0), u64(0), u64(0), u64(0), u64(0), static_cast<int>(FLOATS)});
+        }
+        // The call for the place does nothing for a whole kind of row, so if the game's have one, ours gets it directly.
+        float now[3] = {};
+        if (const u64 ours = row_record(kind); wanted && ours != 0 && (at[0] != 0 || at[1] != 0) && peek(ours + SPOT, now, 12) && std::memcmp(now, at, 12) != 0)
+            host::write(ours + SPOT, at, 12);
+    }
 }
 
 // Makes a prompt one of your partner's menu, as the menu does with its own.
@@ -2993,25 +3228,51 @@ static void next_prompt(Handle my_ped)
     for (; S.l2_try < std::size(L2); S.l2_try++) {
         S.prompt_kind = 0;
         for (u32 kind : PROMPT_KINDS)
-            if (S.prompt_kind == 0 && find_prompt(kind) == 0)
+            if (S.prompt_kind == 0 && !S.refused.count(kind) && find_prompt(kind) == 0)
                 S.prompt_kind = kind;
-        if (S.prompt_kind == 0)
-            break;
-        S.l2_number = 0, S.placed = false, S.prompt = new_prompt(S.prompt_kind, my_ped), S.prompt_from = S.clock;
+        if (S.prompt_kind == 0) {
+            S.refused.clear();
+            continue;
+        }
+        S.l2_number = 0, S.prompt = new_prompt(S.prompt_kind, my_ped), S.prompt_from = S.clock;
         if (S.prompt != 0 && give_l2(S.prompt)) { // never one with another button
             dress_prompt(S.prompt, S.prompt_words.c_str());
             return;
         }
         remove_prompt();
+        S.refused.clear();
     }
     S.prompt = -1, S.prompt_from = NEVER, S.draw_prompt = true;
 }
 
+// Every row in the menu a moment after it opened, ours and the game's, to compare when one is not where the others are.
+static void note_rows(Handle my_ped, Handle partner)
+{
+    std::string all;
+    const auto add = [&](const char* whose, u64 object) {
+        Buf<0x100> o;
+        u32 name = 0, button = 0;
+        float at[3] = {};
+        if (object == 0 || !peek(object, o.d, 0x100))
+            return;
+        peek(object + 0x708, &name, 4), peek(object + PROMPT_BUTTON, &button, 4), peek(object + 0x40, at, 12);
+        all += fmt(" | %s %08X %d/%d/%d %08X %08X %08X name %08X button %u at %.0f %.0f", whose, o.u(0x24), o.i(0x70), o.i(0x78), o.i(0x84), o.u(0x88), o.u(0x8C), o.u(0xD4), name, button & 0xFFFF, at[0], at[1]);
+    };
+    const u64 seat = S.prompt > 0 ? prompt_object(S.prompt) : 0, rob = S.rob_prompt > 0 ? prompt_object(S.rob_prompt) : 0;
+    add("seat", seat), add("rob", rob);
+    for (u32 kind : MENU_ROWS)
+        if (const u64 object = find_prompt(kind, kind == S.prompt_kind ? seat : 0); object != 0 && object != seat && object != rob)
+            add("game", object);
+    const std::string where = fmt("partner %.0f m away%s", apart(my_ped, partner), in_vehicle(partner) ? ", in a vehicle" : "");
+    for (size_t i = 0; i < all.size(); i += 200)
+        status("rows " + std::to_string(i / 200), (i == 0 ? where : std::string()) + all.substr(i, 200));
+}
+
 static void add_prompt(Handle my_ped, const char* words)
 {
-    S.prompt_words = words, S.draw_prompt = false;
+    S.prompt_words = words, S.draw_prompt = false, S.prompt_tries = 0;
     if (S.l2_try >= std::size(L2))
-        S.l2_try = 0; // what worked is kept
+        S.l2_try = 0, S.refused.clear(); // what worked is kept
     next_prompt(my_ped);
 }
 
@@ -3061,7 +3322,12 @@ static void check_prompt(Handle my_ped)
             compare(object, other);
         }
     remove_prompt();
-    S.l2_try++;
+    if (u32 why = 0; peek(object + 0x70, &why, 4) && why == 20)
+        S.l2_try++, S.refused.clear(); // the control is off: the next one
+    else
+        S.refused.insert(S.prompt_kind); // the next definition, then the next control
+    if (++S.prompt_tries >= 4)
+        S.l2_try = std::size(L2);
     next_prompt(my_ped);
 }
 
@@ -3086,7 +3352,7 @@ static void speak(Handle ped, Handle to, u32 line, bool urgent)
     put(0x18, urgent ? 3 : 1), put(0x1C, 4), put(0x20, 2);
     std::memcpy(p.d + 8 + 0x24, &to, 16);
     put(0x34, 2), put(0x38, 2), put(0x3C, 0x00010101);
-    say(fmt("seat: line %08X %s", line, call("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,buf->b", {ped, p}).yes() ? "said" : "not said"));
+    say(fmt("voice: line %08X %s", line, call("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,buf->b", {ped, p}).yes() ? "said" : "not said"));
 }
 
 static void talk(Handle my_ped, Handle partner, const Lines& calm, const Lines& hurried)
@@ -3256,42 +3522,53 @@ static void offer_drive(Handle my_ped)
         dress_prompt(S.drive_prompt, "YOU DRIVE");
     else
         S.drive_prompt = -1;
-    S.placed = false;
 }
 
-static void sync_seat()
+// Is your partner's menu open?
+static void sync_menu()
 {
-    S.part = "seat";
-    const bool right = host::pad_down("DPAD_RIGHT"), l2 = host::pad_down("LT"), pressed = l2 && !S.l2_down;
-    S.l2_down = l2;
+    S.part = "menu";
+    const bool right = host::pad_down("DPAD_RIGHT"), was = S.menu_open;
+    S.menu_opened = false;
     if (!right)
         S.right_from = NEVER;
     else if (S.right_from == NEVER)
         S.right_from = S.clock;
-    if (S.broken["seat"]) {
-        S.prompt = 0, S.menu_open = S.keep_l2 = S.draw_prompt = false, S.seating.reset();
-        return;
-    }
-    if (!S.on["seat"]) {
-        remove_prompt();
-        S.menu_open = S.keep_l2 = false;
-        if (S.seating)
-            end_seating("switched off");
-        mend();
+    if (S.broken["menu"] || !((S.on["seat"] && !S.broken["seat"]) || (S.on["rob"] && !S.broken["rob"]))) {
+        S.menu_open = false;
         return;
     }
     const bool effect = call("GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING", "u32->b", {MENU_OPEN[0]}).yes() || call("GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING", "u32->b", {MENU_OPEN[1]}).yes();
     // On a controller it is open for as long as you hold the button: the effect may end before that, or fade after it.
-    const bool was = S.menu_open;
     if (right)
         S.right_at = S.clock;
     S.menu_open = right ? was || effect : S.on_keys == 1 && S.clock - S.right_at > 1 && effect;
     if (right && !S.menu_open && S.clock - S.right_from > 1)
         status("seat menu", "D-pad right held for a second, but the menu's screen effect is not there");
-
     if (S.menu_open && !was) {
+        S.menu_opened = true, S.menu_at = S.clock;
         status("seat menu", "open");
-        S.menu_at = S.clock;
+    }
+}
+
+static void sync_seat()
+{
+    S.part = "seat";
+    const bool l2 = host::pad_down("LT"), pressed = l2 && !S.l2_down;
+    S.l2_down = l2;
+    if (S.broken["seat"]) {
+        S.prompt = 0, S.keep_l2 = S.draw_prompt = false, S.seating.reset();
+        return;
+    }
+    if (!S.on["seat"]) {
+        remove_prompt();
+        S.keep_l2 = false;
+        if (S.seating)
+            end_seating("switched off");
+        mend();
+        return;
+    }
+    if (S.menu_opened) {
         const bool off = host::mission() || in_cutscene() || swapping() || !who(player_is());
         const Handle my_ped = player_ped(), partner = partner_now();
         const bool waiting = in_vehicle(partner) && seat_of(partner) != WHEEL;
@@ -3305,7 +3582,7 @@ static void sync_seat()
         else if (l2)
             why = "L2 was already down";
         else if (!waiting && !exists(seat_vehicle(my_ped, partner)))
-            why = "the vehicle you used last is gone";
+            why = "the vehicle you used last is gone, and there is none near you";
         if (why.empty())
             add_prompt(my_ped, waiting ? "GET OUT" : in_vehicle(partner) ? "MOVE OVER" : "PASSENGER SEAT");
         status("seat", why.empty() ? "L2 offered" : "no L2: " + why);
@@ -3337,6 +3614,10 @@ static void sync_seat()
     S.cross_down = cross;
     back_to_wheel(chosen);
     offer_drive(player_ped());
+    if (S.menu_open && S.clock - S.menu_at > 0.6 && S.rows_at != S.menu_at) {
+        S.rows_at = S.menu_at;
+        note_rows(player_ped(), partner_now());
+    }
     // Another order from the menu: the game sees to that one. If nothing comes of it, they follow you again.
     bool other = false;
     for (const char* button : {"A", "B", "X", "Y", "LB"})
@@ -3364,10 +3645,1590 @@ static void sync_seat()
     mend();
 }
 
+// rob the place ---------------------------------------------------------------------------------
+
+// A store has a list of what can be robbed in it, by kind. The game has a task that empties one of them for characters it plays:
+// the robbers of the mall mission get it for one display case after the other (DirtRacerMallRobbery). In free roam your partner only threatens people (story, PartnerRoam.Behaviours.Robbery), so this gives them that
+// task, for the nearest thing with something in it, until there is none.
+// What your partner says when they take up their place in a robbery you do (story f_34f4b0), here from you.
+constexpr u32 WATCHING = 244818323;
+constexpr int TILL = 2, CASE = 11;
+constexpr u32 TILL_INFO = 0x4DA0B18B, CASE_INFO = 0x9B9CF860; // RobberyTillInfo, RobberyCabinetInfo
+constexpr u32 STUFF = 0x69; // the script task
+constexpr double SITE_NEAR = 25, ROB_AWAY = 60; // metres: from a store, between the two of you
+constexpr double ROB_STARTS = 0.8, ROB_STUCK = 12; // seconds until a task has to run, and without getting anything
+constexpr u32 SMASHED = 0xA7DAF862; // what a display case is told when its glass goes (0x2DDE400)
+constexpr double GLASS_AFTER = 0.25; // seconds into a grab
+constexpr double ROB_IDLE = 3; // seconds of standing there with nothing happening
+constexpr int ROB_VISITS = 3;
+constexpr double REACH = 2.2; // metres: from this close they are put on the place for a case
+constexpr double TASK_REACH = 4.5, NEAR_CASE = 3.2; // metres: from where the game's task works, and how close they walk
+using Thing = std::pair<int, int>;
+
+static std::string thing_name(const Thing& t) { return fmt("%s %d", t.first == TILL ? "till" : "case", t.second); }
+
+// How much is left in it, 0 when it is empty or can't be read. The game fills in a script object: a pointer to its type, then the
+// values. Of the type it only reads the name (0x190FD20).
+static int left_in(u32 site, const Thing& t, Buf<0x60>* all = nullptr)
+{
+    Buf<0x20> type;
+    Buf<0x60> info;
+    type.set(0x18, static_cast<int>(t.first == TILL ? TILL_INFO : CASE_INFO));
+    const u64 at = reinterpret_cast<uintptr_t>(type.d);
+    std::memcpy(info.d, &at, 8);
+    if (!call("SCRIPT::_GET_FIXTURE_ROBBERY_INFO", "u32,i32,buf->b", {site, t.second, info}).yes())
+        return 0;
+    if (all)
+        *all = info;
+    return std::max(0, info.i(t.first == TILL ? 0xC : 0x10));
+}
+
+static std::vector<Thing> things_left(u32 site)
+{
+    std::vector<Thing> list;
+    for (int kind : {CASE, TILL}) {
+        if (kind == TILL && call("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "u32,i32->i32", {site, CASE}).i() > 0)
+            break; // a jeweller's: they came for the cases, and a till means holding up whoever is behind it
+        const int many = std::min(call("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "u32,i32->i32", {site, kind}).i(), 64);
+        for (int i = 0; i < many; i++)
+            if (left_in(site, {kind, i}) > 0)
+                list.push_back({kind, i});
+    }
+    return list;
+}
+
+static double way_to(Handle ped, u32 site, const Thing& t)
+{
+    Buf<0x60> spot;
+    const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {ped, true});
+    if (!here.ok || !call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {site, t.first, t.second, Handle{}, spot}).yes())
+        return 1000;
+    float a[4], b[4];
+    std::memcpy(a, here.r, 16);
+    std::memcpy(b, spot.d + 8, 16);
+    return std::sqrt(std::pow(double(a[0]) - b[0], 2) + std::pow(double(a[1]) - b[1], 2) + std::pow(double(a[2]) - b[2], 2));
+}
+
+static u32 store_here(Handle my_ped)
+{
+    const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {my_ped, true});
+    return here.ok ? static_cast<u32>(call("SCRIPT::_GET_NEAREST_ROBBERY_SITE", "v3,f32,b,b->u32", {here.h(), SITE_NEAR, false, false}).i()) : 0;
+}
+
+static bool robs_now(Handle partner) { return under_way(call("TASK::GET_SCRIPT_TASK_STATUS", "h,u32,b->i32", {partner, STUFF, false})); }
+
+// What is on their back, as the game has it: the bag they make themselves can't be read as the player's are.
+static std::string on_them(Handle partner)
+{
+    const Handle entity = call("ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT", "h,u32->h", {partner, DUFFLE_BACK}).h();
+    if (!exists(entity))
+        return " (nothing on their back)";
+    Buf<16> inventory;
+    Guid guid;
+    call("ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY", "h,buf,buf->", {entity, inventory, guid});
+    return fmt(" (back: kind %s, item %s in %d, own inventory %d, %s)", call("ENTITY::_GET_CARRIABLE_ENTITY_CARRY_TYPE", "h->i32", {entity}).text().c_str(), guid.empty() ? "none" : "known", inventory.i(0),
+        call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_OBJECT", "h->i32", {entity}).i(-1), call("INVENTORY::_INVENTORY_CAN_OBJECT_HAVE_INVENTORY", "h->b", {entity}).yes() ? "can have one" : "can't have one");
+}
+
+// A display case is a list of objects. When you grab, the game adds the others there to the one you aim at, takes the nearest of them
+// up to a limit the grab has, and empties them all in one go (0x2FB9A60, for any character). For your partner it adds none, so they
+// take one at a time. This adds them, with the game's own function: a third of what the case had, the nearest first.
+constexpr u64 PED_OF = 0x526E340, PARTS_OF = 0x4DA10F0, TASK_OF = 0x4F3EA40, GRAB_OF = 0x1778ED0, AIM_OF = 0x134D000, THING_AT = 0x17AC740, LOOT_OF = 0x4DD11E0, ADD_LOOT = 0x2FAE020,
+              KIND_OF = 0x4FA4E80, TAKE_LOOT = 0x2FB9A60, POOLS = 0xABBE7C0, WALKS_TO = 0x344A070, ITEM_OF = 0x312470, LOOT_NOTE = 0x50DA490, CASE_OF = 0x3446EA0;
+constexpr struct { u64 at; const char* bytes; } LOOT_CODE[] = {
+    {PED_OF, "564883ec20e8868f1cfb4885c0741e4889c6488b00ba"}, {PARTS_OF, "89c82500003e003d00000600753a81e1ffff01000faf"}, {TASK_OF, "448b41104183f8ff0f851200000031c0c3"},
+    {GRAB_OF, "31c0f6c120754481faffff0100743c488b0dfa102308"}, {AIM_OF, "4883c130b201e9d575c503"}, {THING_AT, "41565657534883ec38c4c1796f014489c689d789cbc4"},
+    {LOOT_OF, "89c82500003e003d00000800753a81e1ffff01000faf"}, {ADD_LOOT, "4157415641554154565755534883ec28448844242348"}, {KIND_OF, "b811050000488d1524a5c105c4e278f7c14c69c03802"},
+    {WALKS_TO, "415741565657534883ec704c89c74889d64889cbe817"}, {ITEM_OF, "41574156565755534883ec384889ce4885d20f846101"},
+    {LOOT_NOTE, "b811050000488d15144fae05c4e278f7c14c69c038"}, {CASE_OF, "4881c1a0010000e9f43a11fd"}, {0x40B93C0, "8b4114a840751a4883b95010000000740c8a816c10"},
+};
+constexpr u32 LOOTING = 0x16B, GRAB = 0xD; // tasks: emptying a thing, and somewhere below it one grab
+constexpr int MOST_LOOT = 64;
+constexpr u32 NEW_BAG = 0x20; // in the note of a piece of loot
+
+// The bag the game gives a character it plays while they loot: a thing of its own on their back. With it they can't take one from you.
+static std::optional<Handle> show_bag(Handle ped)
+{
+    const Handle entity = call("ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT", "h,u32->h", {ped, DUFFLE_BACK}).h();
+    if (!exists(entity) || call("ENTITY::_GET_CARRIABLE_ENTITY_CARRY_TYPE", "h->i32", {entity}).i() != STASH_BAG)
+        return std::nullopt;
+    Buf<16> inventory;
+    Guid guid;
+    const Ret asked = call("ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY", "h,buf,buf->", {entity, inventory, guid});
+    return asked.ok && guid.empty() ? std::optional<Handle>(entity) : std::nullopt;
+}
+
+static void lower_limits()
+{
+    for (const auto& limit : S.limits)
+        if (u32 now = 0; peek(limit.at, &now, limit.size) && now == limit.is)
+            host::write(limit.at, &limit.was, limit.size);
+    S.limits.clear();
+}
+
+static void raise_limit(u64 at, size_t size, u32 to)
+{
+    u32 was = 0;
+    if (peek(at, &was, size) && was != 0 && was < to && host::write(at, &to, size))
+        S.limits.push_back({at, was, to, size});
+}
+
+static void sweep(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    if (!r.now || image_base() == 0) {
+        lower_limits();
+        return;
+    }
+    const bool till = r.now->first == TILL;
+    for (const auto& code : LOOT_CODE)
+        if (!host::starts(S.image + code.at, code.bytes))
+            return status("rob grab", fmt("one at a time: other code at %X", static_cast<u32>(code.at)));
+    const auto run = [](u64 at, u64 a, u64 b = 0, u64 c = 0, u64 d = 0) { return host::run(S.image + at, a, b, c, d); };
+    struct Lock {
+        Lock() { host::run(S.image + ENTER_LOCK, S.image + LOCK); }
+        ~Lock() { host::run(S.image + LEAVE_LOCK, S.image + LOCK); }
+    } lock;
+    // your partner > their tasks > what they are grabbing
+    alignas(16) Handle handle = partner;
+    const u64 ped = run(PED_OF, reinterpret_cast<uintptr_t>(&handle));
+    u32 id = 0, which = 0;
+    u64 tasks = 0, from = 0, kind = 0, trim = 0;
+    if (ped == 0 || !peek(ped + 0x9C, &id, 4))
+        return;
+    const u64 parts = run(PARTS_OF, id);
+    if (parts == 0 || !peek(parts + 0x650, &tasks, 8) || tasks == 0)
+        return;
+    const u64 looting = run(TASK_OF, tasks, LOOTING);
+    std::vector<u64> below = {run(TASK_OF, tasks, GRAB), looting};
+    // How far the game's task is, where it sends them, and the glass of the case.
+    r.step = -1, r.spot.reset(), r.whole = r.intact = false;
+    alignas(16) const Handle no_one{};
+    const u64 case_at = till ? 0 : run(THING_AT, r.site, CASE, static_cast<u64>(r.now->second), reinterpret_cast<uintptr_t>(&no_one));
+    if (u32 glass = 0, ways_in = 0; case_at != 0 && peek(case_at + 0xC0, &glass, 4) && peek(case_at + 0xCC, &ways_in, 4))
+        r.whole = glass == 0 && ways_in != 0, r.intact = glass == 0; // as the task asks (0x2DDF0F0): without a way in it just reaches through the glass
+    // Right after the order the task of the case before can still be there, until their hands are free.
+    r.ours = looting != 0 && (case_at == 0 || run(CASE_OF, looting) == case_at || S.clock - r.since > 2);
+    if (r.ours && r.got == NEVER)
+        r.got = S.clock;
+    if (u32 type = 0; r.ours && peek(looting + 0xD0, &type, 4)) {
+        r.step = (type >> 18) & 0x7F;
+        if (r.step >= 1 && r.step <= 5) {
+            alignas(16) std::array<float, 4> to{}, look{};
+            run(WALKS_TO, looting, reinterpret_cast<uintptr_t>(to.data()), reinterpret_cast<uintptr_t>(look.data()));
+            if (to[0] != 0 || to[1] != 0)
+                r.spot = to;
+        }
+    }
+    // Each piece of loot near you carries a note on what grabbing it means, worked out from YOUR bag (shared f_6b616e): 1 is "fits",
+    // 33 is "full, take out a new bag". Whoever grabs it does what it says (0x40B93C0). So with your bag full your partner changed
+    // theirs at every such piece, however empty. For the case they are at, that part of the note goes.
+    if (case_at != 0 && (r.loot_of != *r.now || S.clock >= r.next_loot)) { // finding them is slow, looking at them is not
+        r.loot_of = *r.now, r.next_loot = S.clock + 1;
+        r.loot.clear();
+        u32 many = 0;
+        u64 list = 0;
+        if (peek(case_at + 0x11C, &many, 4) && many <= 256 && peek(case_at + 0x120, &list, 8))
+            for (u32 i = 0; i < many; i++) {
+                u64 piece = 0, pool = 0, first = 0;
+                u32 size = 0, own = 0;
+                Buf<0x20> p;
+                if (!peek(list + u64(i) * 8, &piece, 8) || !peek(piece, p.d, 0x20) || (p.u(0x10) & 0x1FFFF) == 0x1FFFF)
+                    continue;
+                const u32 h = p.u(0x10);
+                if (!peek(S.image + POOLS + u64((h >> 17) & 0x1F) * 8, &pool, 8) || !peek(pool, &first, 8) || !peek(pool + 8, &size, 4) || !peek(first + u64(h & 0x1FFFF) * size + 0x9C, &own, 4))
+                    continue;
+                if (const u64 loot = run(LOOT_NOTE, own); loot != 0) // also one without a note: that can still come
+                    r.loot.push_back(loot);
+            }
+    }
+    if (case_at != 0) { // every time: ten times a second was not enough, two got through
+        int put_right = 0;
+        for (u64 loot : r.loot) {
+            u32 note = 0;
+            if (!peek(loot + 0x106C, &note, 4) || ((note & NEW_BAG) != 0) == (r.swapping != NEVER))
+                continue;
+            note ^= NEW_BAG;
+            put_right += host::write(loot + 0x106C, &note, 4) && r.swapping == NEVER ? 1 : 0;
+        }
+        if (put_right != 0 && r.noted.insert(*r.now).second)
+            say(fmt("rob: %s: %d pieces said to take a new bag, because yours is full. Not for your partner", thing_name(*r.now).c_str(), put_right));
+        r.notes += put_right;
+    }
+    std::string way;
+    u64 task = 0;
+    for (size_t i = 0; i < below.size() && below.size() < 32 && task == 0; i++) { // as the game goes through them (0x34498D0)
+        u32 type = 0;
+        int children = 0;
+        if (below[i] == 0 || !peek(below[i] + 0xD0, &type, 4) || !peek(below[i] + 0x68, &children, 4))
+            continue;
+        way += fmt(" %X", type & 0x7FF);
+        if ((type & 0x7FF) == GRAB)
+            task = below[i];
+        for (int c = 0; c < std::min(children, 4); c++)
+            if (u64 child = 0; peek(below[i] + 0x20 + u64(c) * 8, &child, 8))
+                below.push_back(child);
+    }
+    r.way = way;
+    if (r.step == 3) // the smash is a melee action: which one, for the cases where the game finds none
+        for (u64 one : below) {
+            u32 type = 0, name = 0;
+            u64 action = 0;
+            if (one != 0 && peek(one + 0xD0, &type, 4) && (type & 0x7FF) == 0x89 && peek(one + 0x5C0, &action, 8) && action != 0 && peek(action + 0x10, &name, 4) && name != 0)
+                r.swing = name;
+        }
+    const u64 grab = task != 0 && peek(task + 0x158, &from, 8) && peek(task + 0x3A4, &which, 4) ? run(GRAB_OF, from, which) : 0;
+    if (grab == 0 || !peek(grab, &kind, 8) || !peek(kind + 0x170, &trim, 8) || trim != S.image + TAKE_LOOT) { // only the kind that takes loot
+        if (r.ways.insert(way + (grab ? "?" : "")).second && r.ways.size() < 12)
+            say(fmt("rob: no grab there, tasks:%s%s", way.c_str(), grab ? fmt(", another kind: %llX", static_cast<unsigned long long>(trim - S.image)).c_str() : ""));
+        return lower_limits();
+    }
+    const u64 aim = run(AIM_OF, grab);
+    if (aim == 0 || (grab == r.grab && aim == r.aim))
+        return;
+    lower_limits();
+    if (till) { // one thing at a time, as the game does it
+        alignas(16) u32 item[4] = {};
+        run(ITEM_OF, reinterpret_cast<uintptr_t>(item), aim, 0, 1);
+        r.grab = grab, r.aim = aim, r.grabs++;
+        r.grabbing.push_back({item[0]});
+        if (r.grabbing.size() > 2)
+            r.grabbing.pop_front();
+        say(fmt("rob: a grab at the till: %08X, %d in it, tasks:%s", item[0], r.left, way.c_str()));
+        return;
+    }
+    // the case and what is in it
+    alignas(16) const Handle nobody{};
+    const u64 store = run(THING_AT, r.site, CASE, static_cast<u64>(r.now->second), reinterpret_cast<uintptr_t>(&nobody));
+    u32 many = 0;
+    u64 list = 0;
+    if (store == 0 || !peek(store + 0x11C, &many, 4) || !peek(store + 0x120, &list, 8) || many == 0 || many > 256)
+        return;
+    struct Piece { u32 handle; float at[3]; double way; u32 item; };
+    const auto item_of = [&](u64 object) {
+        alignas(16) u32 item[4] = {};
+        run(ITEM_OF, reinterpret_cast<uintptr_t>(item), object, 0, 1);
+        return item[0];
+    };
+    std::vector<Piece> pieces;
+    std::optional<Piece> aimed;
+    for (u32 i = 0; i < many; i++) {
+        u64 piece = 0, pool = 0, first = 0;
+        u32 size = 0, own = 0;
+        Buf<0x20> p;
+        if (!peek(list + u64(i) * 8, &piece, 8) || !peek(piece, p.d, 0x20) || (p.u(0x10) & 0x1FFFF) == 0x1FFFF)
+            continue;
+        const u32 h = p.u(0x10);
+        if (!peek(S.image + POOLS + u64((h >> 17) & 0x1F) * 8, &pool, 8) || !peek(pool, &first, 8) || !peek(pool + 8, &size, 4))
+            continue;
+        const u64 object = first + u64(h & 0x1FFFF) * size;
+        Piece one{h, {}, 0, 0};
+        std::memcpy(one.at, p.d, 12);
+        if (object == aim)
+            aimed = one, aimed->item = item_of(object);
+        else if ((p.d[0x18] & 1) == 0 && peek(object + 0x9C, &own, 4) && run(LOOT_OF, own) != 0)
+            one.item = item_of(object), pieces.push_back(one);
+    }
+    if (!aimed) { // something else they are doing
+        if (r.ways.insert("aim").second)
+            say(fmt("rob: a grab at something that is not in the case, %u things there", many));
+        return;
+    }
+    r.grab = grab, r.aim = aim, r.grabs++, r.grab_at = S.clock, r.reach = r.reach == NEVER ? S.clock : r.reach;
+    for (Piece& p : pieces)
+        p.way = std::pow(double(p.at[0]) - aimed->at[0], 2) + std::pow(double(p.at[1]) - aimed->at[1], 2) + std::pow(double(p.at[2]) - aimed->at[2], 2);
+    std::sort(pieces.begin(), pieces.end(), [](const Piece& a, const Piece& b) { return a.way < b.way; });
+    const u32 more = static_cast<u32>(std::min<size_t>({pieces.size(), static_cast<size_t>(std::max(0, (r.rush ? (r.full + 1) / 2 : (r.full + 2) / 3) - 1)), size_t(MOST_LOOT - 1)}));
+    std::vector<u32> takes = {aimed->item};
+    for (u32 i = 0; i < more; i++)
+        takes.push_back(pieces[i].item);
+    r.grabbing.push_back(takes);
+    if (r.grabbing.size() > 2)
+        r.grabbing.pop_front();
+    u32 had = 0, limit = 0, own = 0, model = 0;
+    u64 how = 0, state = 0;
+    peek(grab + 0x230C, &had, 4), peek(grab + 0x18, &state, 8);
+    if (peek(grab + 0x2298, &how, 8) && how != 0)
+        peek(how + 0x16C, &limit, 4);
+    const u64 about = peek(aim + 0x9C, &model, 4) ? run(KIND_OF, model) : 0;
+    if (about != 0)
+        peek(about + 0x320, &own, 1);
+    if (had < more) {
+        alignas(16) u32 loot[2 + MOST_LOOT] = {MOST_LOOT, more};
+        for (u32 i = 0; i < more; i++)
+            loot[2 + i] = pieces[i].handle;
+        if (static_cast<int>(limit) > 0)
+            raise_limit(how + 0x16C, 4, more + 1);
+        if (about != 0)
+            raise_limit(about + 0x320, 1, more + 1);
+        run(ADD_LOOT, grab, reinterpret_cast<uintptr_t>(loot), 0);
+    }
+    u32 has = 0;
+    peek(grab + 0x230C, &has, 4);
+    say(fmt("rob: a grab for %u: it had %u more, now %u, limits %d and %u, %s", more + 1, had, has, static_cast<int>(limit), own, (state >> 47) & 1 ? "already under way" : "not yet under way"));
+}
+
+constexpr u32 LEFT_HAND = 0xC9843C43; // joaat("human_left_hand")
+
+// A bag that was kept somewhere may go anywhere again. Not done for good: whoever has it next wears it.
+static void let_go()
+{
+    if (S.robbing->held && exists(*S.robbing->held))
+        call("ENTITY::_UNSET_CARRIABLE_ATTACH_POINT", "h,u32->", {*S.robbing->held, DUFFLE_BACK});
+    S.robbing->held.reset();
+}
+
+static void drop_side();
+static void stop_asking();
+static void end_robbing(const std::string& why, bool stop = true)
+{
+    say(fmt("rob: over after %.0f seconds, %d emptied, %d skipped: %s", S.clock - S.robbing->from, S.robbing->emptied, static_cast<int>(S.robbing->skipped.size()), why.c_str()));
+    const Handle partner = partner_now();
+    if (stop && alive(partner) && robs_now(partner))
+        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+    lower_limits();
+    stop_asking();
+    if (!S.robbing->through.empty() && exists(partner))
+        call("ENTITY::_REMOVE_ALL_NO_COLLISION_ENTITIES", "h->", {partner});
+    if (exists(partner))
+        call("PED::_CLEAR_PED_MOVE_RATE_OVERRIDE", "h->", {partner}), call("PED::_CLEAR_PED_MAX_MOVE_BLEND_RATIO", "h->", {partner});
+    drop_side();
+    let_go();
+    S.robbing.reset();
+}
+
+// 1 is a walk, which is what they do by themselves, 2 a jog, 3 a sprint.
+static double pace() { return S.robbing->rush ? 3 : 2; }
+
+// The game has one place to stand at each case, on the customers' side, and walks around the whole counter to get there. When your
+// partner is behind the counter already, that place is turned to their side, for as long as they are at this case. It is a
+// setting of the kind of case, so it goes back right after.
+constexpr u64 APPROACH = 0x19482C0;
+
+static void drop_side()
+{
+    if (!S.side)
+        return;
+    std::array<float, 2> now{};
+    if (peek(S.side->at, now.data(), 8) && now == S.side->is)
+        host::write(S.side->at, S.side->was.data(), 8);
+    S.side.reset();
+}
+
+// Where they can stand at a case: the game's place and the one across from it. Not known for every kind of case.
+struct Places { std::array<float, 4> front, back; u64 thing, about; std::array<float, 2> was; };
+static std::optional<Places> places_at(u32 site, const Thing& t)
+{
+    if (t.first != CASE || S.side || image_base() == 0 || !host::starts(S.image + APPROACH, "5657534883ec60488b59184889d64889cf4885db"))
+        return std::nullopt;
+    Buf<0x60> spot;
+    if (!call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {site, t.first, t.second, Handle{}, spot}).yes())
+        return std::nullopt;
+    float c[4];
+    std::memcpy(c, spot.d + 8, 16);
+    alignas(16) std::array<float, 4> front{};
+    alignas(16) const Handle no_one{};
+    Places p{};
+    u64 kind = 0, code = 0;
+    struct Lock {
+        Lock() { host::run(S.image + ENTER_LOCK, S.image + LOCK); }
+        ~Lock() { host::run(S.image + LEAVE_LOCK, S.image + LOCK); }
+    } lock;
+    p.thing = host::run(S.image + THING_AT, site, CASE, static_cast<u64>(t.second), reinterpret_cast<uintptr_t>(&no_one));
+    if (p.thing == 0 || !peek(p.thing, &kind, 8) || !peek(kind + 0x80, &code, 8) || code != S.image + APPROACH || !peek(p.thing + 0x18, &p.about, 8) || p.about == 0 || !peek(p.about + 0x30, p.was.data(), 8))
+        return std::nullopt;
+    host::run(code, p.thing, reinterpret_cast<uintptr_t>(front.data()));
+    p.front = front;
+    p.back = {2 * c[0] - front[0], 2 * c[1] - front[1], front[2], 0};
+    return p;
+}
+
+constexpr double FAR = 1000;
+
+static void choose_side(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    drop_side();
+    if (!r.now || r.now->first != CASE || r.front.count(*r.now))
+        return;
+    const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+    if (!here.ok)
+        return;
+    const auto places = places_at(r.site, *r.now);
+    if (!places)
+        return status("rob side", thing_name(*r.now) + ": one place only");
+    float a[4];
+    std::memcpy(a, here.r, 16);
+    const auto &front = places->front, &back = places->back;
+    double to_front = std::hypot(double(front[0]) - a[0], double(front[1]) - a[1]), to_back = std::hypot(double(back[0]) - a[0], double(back[1]) - a[1]);
+    // The way around the benches when that was measured, else straight there, if nothing is between.
+    const auto leg = r.legs.find(*r.now);
+    const bool measured = leg != r.legs.end() && leg->second.front >= 0 && leg->second.back >= 0;
+    if (measured)
+        to_front = leg->second.front, to_back = leg->second.back;
+    std::string what = "the front";
+    if (to_back + 0.7 < to_front && to_back < 25 && (measured || to_front < 8)) {
+        bool blocked = false;
+        if (!measured && to_back > 0.3) {
+            Handle to{};
+            const float there[4] = {back[0], back[1], a[2], 0};
+            std::memcpy(static_cast<void*>(&to), there, 16);
+            Buf<16> hit, end, side, thing_hit;
+            const int probe = call("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", {here.h(), to, -1, partner, 7}).i();
+            blocked = probe > 0 && call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->i32", {probe, hit, end, side, thing_hit, false}).i() == 2 && hit.d[0] != 0;
+        }
+        what = "the back is blocked";
+        if (!blocked) {
+            const std::array<float, 2> is = {-places->was[0], -places->was[1]};
+            struct Lock {
+                Lock() { host::run(S.image + ENTER_LOCK, S.image + LOCK); }
+                ~Lock() { host::run(S.image + LEAVE_LOCK, S.image + LOCK); }
+            } lock;
+            alignas(16) std::array<float, 4> turned{};
+            what = "can't be turned";
+            if (host::write(places->about + 0x30, is.data(), 8)) {
+                S.side = State::Side{places->about + 0x30, places->was, is, *r.now};
+                host::run(S.image + APPROACH, places->thing, reinterpret_cast<uintptr_t>(turned.data()));
+                if (std::hypot(double(turned[0]) - back[0], double(turned[1]) - back[1]) < 0.4)
+                    what = "from behind";
+                else
+                    drop_side();
+            }
+        }
+    }
+    status("rob side", fmt("%s: front %.1f m, back %.1f m%s: %s", thing_name(*r.now).c_str(), to_front, to_back, measured ? " to walk" : " away", what.c_str()));
+}
+
+static void stop_asking()
+{
+    Robbing& r = *S.robbing;
+    if (r.asked != -1)
+        call("PATH::_NAVMESH_CLEAR_REQUESTED_PATH", "i32->b", {r.asked});
+    r.asked = -1;
+}
+
+static std::optional<std::array<float, 4>> struck(Handle ped, const std::array<float, 4>& a, const std::array<float, 4>& b, double up)
+{
+    Handle from{}, to{};
+    const float start[4] = {a[0], a[1], static_cast<float>(a[2] + up), 0}, stop[4] = {b[0], b[1], static_cast<float>(a[2] + up), 0};
+    std::memcpy(static_cast<void*>(&from), start, 16), std::memcpy(static_cast<void*>(&to), stop, 16);
+    Buf<16> hit, end, side, thing;
+    const int probe = call("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", {from, to, -1, ped, 7}).i();
+    if (probe <= 0 || call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->i32", {probe, hit, end, side, thing, false}).i() != 2 || hit.d[0] == 0)
+        return std::nullopt;
+    std::array<float, 4> at{};
+    std::memcpy(at.data(), end.d, 12);
+    return at;
+}
+
+// Something low between here and there, with nothing over it: that can be climbed. Heights are from the hips, a metre up.
+static std::optional<std::array<float, 4>> low_wall(Handle ped, const std::array<float, 4>& a, const std::array<float, 4>& b)
+{
+    const double way = std::hypot(double(b[0]) - a[0], double(b[1]) - a[1]);
+    if (way < 1 || way > 7 || std::abs(double(b[2]) - a[2]) > 1.5 || struck(ped, a, b, 0.6))
+        return std::nullopt;
+    return struck(ped, a, b, -0.35);
+}
+constexpr double AROUND = 1.25, OVER = 1; // metres: what a climb has to save, and what it counts for
+
+// While they are at a case, the game is asked for the real way from there to the nearest others, one path at a time and to both
+// sides. Straight lines go through the benches, and a case 1.4 m away could take them 12 seconds (seen in game).
+constexpr size_t SCOUTED = 6;
+static void scout(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    if (r.asked != -1) {
+        const int state = call("PATH::_NAVMESH_REQUESTED_PATH_QUERY_STATUS", "i32->u32", {r.asked}).i();
+        if (state != 1 && S.clock - r.asked_at < 0.7)
+            return;
+        const auto [thing, behind_it] = r.to_ask.front();
+        double metres = FAR;
+        if (state == 1 && call("PATH::_NAVMESH_REQUESTED_PATH_WAYPOINTS_FOUND", "i32->b", {r.asked}).yes()) {
+            const int many = std::min(call("PATH::_NAVMESH_REQUESTED_PATH_NUM_WAYPOINTS", "i32->i32", {r.asked}).i(), 60);
+            std::array<float, 4> before{}, at{};
+            double sum = 0;
+            for (int i = 0; i < many; i++, before = at) {
+                const Ret point = call("PATH::_NAVMESH_REQUESTED_PATH_WAYPOINT_BY_INDEX", "i32,i32->v3", {r.asked, i});
+                std::memcpy(at.data(), point.r, 16);
+                if (i > 0)
+                    sum += std::hypot(double(at[0]) - before[0], double(at[1]) - before[1]);
+            }
+            if (many > 1 && std::hypot(double(at[0]) - r.asked_to[0], double(at[1]) - r.asked_to[1]) < 1) // else it ends somewhere before
+                metres = sum;
+        }
+        bool over = false;
+        if (metres > 0 && !r.hopped.count(thing)) {
+            const Ret now = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+            std::array<float, 4> a{};
+            std::memcpy(a.data(), now.r, 16);
+            const double straight = std::hypot(double(r.asked_to[0]) - a[0], double(r.asked_to[1]) - a[1]);
+            if (now.ok && metres > straight + AROUND && low_wall(partner, a, r.asked_to))
+                over = true, metres = straight + OVER;
+        }
+        Robbing::Leg& leg = r.legs[thing];
+        (behind_it ? leg.back : leg.front) = metres, (behind_it ? leg.over_back : leg.over_front) = over;
+        stop_asking();
+        r.to_ask.erase(r.to_ask.begin());
+        if (r.to_ask.empty()) {
+            std::string all;
+            for (const auto& [t, leg] : r.legs)
+                if (t != *r.now)
+                    all += fmt(" %d: %s%s/%s%s", t.second, leg.front >= FAR ? "no way" : fmt("%.1f", leg.front).c_str(), leg.over_front ? " over" : "", leg.back >= FAR ? "no way" : fmt("%.1f", leg.back).c_str(), leg.over_back ? " over" : "");
+            say("rob: planned, metres to the front and back of case" + all);
+        }
+        return;
+    }
+    if (!r.planned) { // as soon as they stand at this one
+        if (r.there == NEVER)
+            return;
+        r.planned = true;
+        std::vector<std::pair<double, Thing>> near;
+        for (const Thing& t : things_left(r.site))
+            if (t.first == CASE && t != *r.now && !r.skipped.count(t) && !r.visits.count(t))
+                near.push_back({way_to(partner, r.site, t), t});
+        std::sort(near.begin(), near.end());
+        near.resize(std::min(near.size(), SCOUTED));
+        for (const auto& [way, t] : near)
+            r.to_ask.push_back({t, false}), r.to_ask.push_back({t, true});
+    }
+    if (r.to_ask.empty() || S.path != -1) // the debug view asks for one too
+        return;
+    const auto [thing, behind_it] = r.to_ask.front();
+    // a turned place is turned for every case of that kind
+    const auto was = S.side;
+    if (was)
+        drop_side();
+    const auto places = places_at(r.site, thing);
+    if (was && host::write(was->at, was->is.data(), 8))
+        S.side = was;
+    const Ret from = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+    if (!places || !from.ok) {
+        r.to_ask.erase(r.to_ask.begin());
+        return;
+    }
+    r.asked_to = behind_it ? places->back : places->front;
+    float here[4];
+    std::memcpy(here, from.r, 16);
+    if (r.asked_to[2] == 0)
+        r.asked_to[2] = here[2];
+    Handle to{};
+    std::memcpy(static_cast<void*>(&to), r.asked_to.data(), 12);
+    r.asked = call("PATH::NAVMESH_REQUEST_PATH", "h,v3,v3,i32->i32", {partner, from.h(), to, 7}).i(-1);
+    r.asked_at = S.clock;
+}
+
+// How far it is to a case: the way that was measured, else straight there and something for what may be in between.
+static double leg_to(Handle partner, const Thing& t)
+{
+    const Robbing& r = *S.robbing;
+    double best = -1;
+    if (const auto leg = r.legs.find(t); leg != r.legs.end())
+        for (double way : {leg->second.front, r.front.count(t) ? -1 : leg->second.back})
+            if (way >= 0 && (best < 0 || way < best))
+                best = way;
+    return best >= 0 ? best : 1.5 * way_to(partner, r.site, t) + (r.planned ? 2 : 0);
+}
+
+// The place the game picks can be in the store and still have no way there but through the street. Then they go straight for it.
+static bool go_straight(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    if (!r.now || !r.last_spot || r.direct[*r.now] != 1)
+        return false;
+    r.direct[*r.now] = 2;
+    r.target = r.last_spot, r.straight = S.clock, r.idle = NEVER;
+    Buf<0x50> way; // what the scripts give it, all 80 bytes one after the other
+    std::memcpy(way.d, r.target->data(), 12);
+    const float speed = static_cast<float>(pace()), near = 0.25F, heading = 40000;
+    const int time = 3000;
+    std::memcpy(way.d + 0x10, &speed, 4), std::memcpy(way.d + 0x14, &time, 4), std::memcpy(way.d + 0x1C, &near, 4), std::memcpy(way.d + 0x20, &heading, 4);
+    say(fmt("rob: %s: straight to the place for it", thing_name(*r.now).c_str()));
+    call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+    call("TASK::TASK_GO_STRAIGHT_TO_COORD", "h,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64->", {partner, way.q(0), way.q(8), way.q(0x10), way.q(0x18), way.q(0x20), way.q(0x28), way.q(0x30), way.q(0x38), way.q(0x40), way.q(0x48)});
+    return true;
+}
+
+// Over the bench instead of around it, when that is what the way was planned with. True while that is what they do.
+static bool hop(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    const auto leg = r.legs.find(*r.now);
+    if (leg == r.legs.end() || r.hopped.count(*r.now))
+        return false;
+    const bool back = leg->second.back >= 0 && leg->second.back + 0.7 < leg->second.front;
+    if (!(back ? leg->second.over_back : leg->second.over_front))
+        return false;
+    r.hopped.insert(*r.now);
+    const auto places = places_at(r.site, *r.now);
+    const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+    if (!places || !here.ok)
+        return false;
+    std::array<float, 4> a{}, b = back ? places->back : places->front;
+    std::memcpy(a.data(), here.r, 16);
+    b[2] = a[2];
+    const auto wall = low_wall(partner, a, b);
+    if (!wall)
+        return false;
+    r.hop = 1, r.hop_from = S.clock, r.hop_at = *wall, r.hop_to = b, r.climbed = false, r.climbs = 1;
+    Buf<0x50> way; // straight on, past it: they get no further than the bench
+    std::memcpy(way.d, b.data(), 12);
+    const float speed = 2, near = 0.25F, heading = 40000;
+    const int time = 3000;
+    std::memcpy(way.d + 0x10, &speed, 4), std::memcpy(way.d + 0x14, &time, 4), std::memcpy(way.d + 0x1C, &near, 4), std::memcpy(way.d + 0x20, &heading, 4);
+    say(fmt("rob: %s: over what is in the way, %.1f m ahead", thing_name(*r.now).c_str(), std::hypot(double(r.hop_at[0]) - a[0], double(r.hop_at[1]) - a[1])));
+    call("TASK::TASK_GO_STRAIGHT_TO_COORD", "h,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64->", {partner, way.q(0), way.q(8), way.q(0x10), way.q(0x18), way.q(0x20), way.q(0x28), way.q(0x30), way.q(0x38), way.q(0x40), way.q(0x48)});
+    return true;
+}
+
+// With a long gun picked, even on their back, the game has no smash for them; with empty hands it has (seen in game: none of 40 cases
+// with a shotgun on the back, both with nothing). The gun stays where it is.
+static void empty_hands(Handle partner)
+{
+    constexpr u32 NOTHING = 0x5595784F; // weapon_unarmed of this game
+    Buf<16> weapon;
+    call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", {partner, weapon, 0, false});
+    if (weapon.u(0) == 0 || weapon.u(0) == NOTHING)
+        return;
+    status("rob hands", fmt("%s was picked, now nothing, for the smash", name_of(weapon.u(0)).c_str()));
+    call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, NOTHING, true, 0, false, false, 4});
+}
+
+static void rob_thing(Handle partner)
+{
+    empty_hands(partner);
+    Robbing& r = *S.robbing;
+    r.since = S.clock, r.walking = NEVER;
+    if (hop(partner))
+        return;
+    if (const double way = way_to(partner, r.site, *r.now); way > TASK_REACH) { // the game's task ends at once from there (seen in game)
+        Buf<0x60> spot;
+        if (call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {r.site, r.now->first, r.now->second, Handle{}, spot}).yes()) {
+            Handle to{};
+            std::memcpy(static_cast<void*>(&to), spot.d + 8, 12);
+            // To where they will stand. The case itself is no place to walk to: they didn't move at all (seen in game).
+            if (const auto places = places_at(r.site, *r.now)) {
+                const auto leg = r.legs.find(*r.now);
+                std::array<float, 4> there = leg != r.legs.end() && leg->second.back >= 0 && leg->second.back < leg->second.front ? places->back : places->front;
+                if (there[2] == 0)
+                    std::memcpy(&there[2], spot.d + 16, 4);
+                Handle stand{};
+                std::memcpy(static_cast<void*>(&stand), there.data(), 12);
+                if (call("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", {stand}).i() == r.home)
+                    to = stand;
+            }
+            say(fmt("rob: %s is %.1f m away, walking closer first", thing_name(*r.now).c_str(), way));
+            call("TASK::TASK_GO_TO_COORD_ANY_MEANS", "h,v3,f32,h,b,u32,f32->", {partner, to, pace(), Handle{}, false, 1065091u, -1.0});
+            r.walking = S.clock;
+            return;
+        }
+    }
+    say(fmt("rob: %s, try %d, %d left in it, %.1f m away", thing_name(*r.now).c_str(), r.tries + 1, r.left, way_to(partner, r.site, *r.now)));
+    choose_side(partner);
+    call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, r.now->first, r.now->second, Handle{}, Handle{}, 0u, pace(), false});
+    r.since = S.clock, r.tries++;
+}
+
+// Their bag is full: you get it, as they get yours. True while that is going on.
+static bool pass_bag(Handle my_ped, Handle partner, const std::vector<Bag>& theirs)
+{
+    Robbing& r = *S.robbing;
+    if (r.giving != NEVER) {
+        for (const Bag& got : bags_of(my_ped, true))
+            if (!r.had.count(got.id)) {
+                say(fmt("rob: you have the bag, %s, %.1f%% full, after %.1f seconds", got.where, percent(got.fill), S.clock - r.giving));
+                r.giving = r.full_from = NEVER, r.gives = 0, r.keeps = 0;
+                return false;
+            }
+        const Ret state = task_state(partner);
+        if (S.clock < r.giving + (under_way(state) ? ARRIVE : STARTED))
+            return true;
+        say("rob: that handover did not happen (state " + state.text() + ")");
+        r.giving = NEVER;
+    }
+    // Full is what the game calls full. One in the hand goes first: that is also the one the game hands over.
+    const auto is_full = [](const Bag& b) { return b.fill >= FULL; };
+    const auto at_back = [](const Bag& b) { return std::strcmp(b.where, "back") == 0; };
+    const auto full = std::find_if(theirs.begin(), theirs.end(), is_full);
+    if (full == theirs.end()) {
+        r.full_from = r.moving = r.swapping = NEVER, r.gives = r.moves = 0;
+        return false;
+    }
+    const auto back = std::find_if(theirs.begin(), theirs.end(), at_back);
+    const bool hand = std::any_of(theirs.begin(), theirs.end(), [&](const Bag& b) { return !at_back(b); });
+    if (r.full_from == NEVER)
+        r.full_from = S.clock, say(fmt("rob: their bag is full: %s", bag_list(theirs).c_str()));
+    // You have no room, or it didn't work: they keep it in their hand and fill the next one on their back, as you can.
+    if (S.clock >= r.keeps && (!may_give(partner, my_ped) || S.clock - r.full_from > WAIT || r.gives >= 3)) {
+        status("rob full bag", fmt("they can't hand it to you (you have room: %s, now: %s, tried %d times), they keep it. They have: %s", tf(may_give(partner, my_ped)), tf(can_give_now(partner, my_ped)), r.gives, bag_list(theirs).c_str()));
+        r.keeps = S.clock + (may_give(partner, my_ped) ? 45 : 3), r.gives = 0;
+    }
+    if (S.clock < r.keeps) {
+        r.full_from = S.clock; // counts from when it can be handed over again
+        if (back == theirs.end() || !is_full(*back)) { // in their hand already
+            r.swapping = NEVER;
+            if (r.moving != NEVER) {
+                say(fmt("rob: the full bag is in their hand after %.1f seconds: %s", S.clock - r.moving, bag_list(theirs).c_str()));
+                r.moving = NEVER;
+                if (r.moves != 0)
+                    r.moves = 0, r.tries = 0, r.idle = NEVER, r.since = -1000;
+            }
+            return false;
+        }
+        if (hand) {
+            show("Your partner's bag is full, and you both have no room for another");
+            end_robbing("their bag is full, their hand has one too, and you have no room");
+            return true;
+        }
+        // The game's own way first, with its animation: the loot tells them to take a new bag, and at the next grab they do.
+        if (r.swapping == NEVER)
+            r.swapping = S.clock, say("rob: the next thing they take tells them to take a new bag");
+        if (S.clock - r.swapping < 12 && (!r.now || r.now->first == CASE)) {
+            r.moving = S.clock;
+            return false;
+        }
+        if (r.moves == 0)
+            r.moving = NEVER;
+        r.doing = "moving the full bag to their hand, for a new one on their back";
+        if (robs_now(partner)) {
+            // Not in the middle of a grab. Standing at a case without one counts as "can't be disturbed" too, and then this waited
+            // for good: 144 seconds in game.
+            const bool grabs = r.way.find(" D") != std::string::npos && r.grab_at != NEVER && S.clock - r.grab_at < 4;
+            if (interruptible(partner) || !grabs)
+                call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+            return true;
+        }
+        if (r.moving != NEVER && S.clock - r.moving < 4)
+            return true;
+        if (r.moves >= 2) {
+            show("Your partner's bag is full");
+            end_robbing("their bag is full and stays on their back");
+            return true;
+        }
+        // As the game's scripts do it for anyone with a bag (6e7119d7 f_d0f9): ask for the other place, then keep it off the old one.
+        if (r.moves == 0)
+            let_go();
+        call("TASK::_REQUEST_CARRIABLE_ENTITY_MOVE_TO_SOCKET", "h,h,u32,i32,b->", {partner, back->entity, LEFT_HAND, r.moves == 0 ? 0 : 2, false});
+        if (!r.held) // once: each time takes one of three places
+            call("ENTITY::_BLOCK_CARRIABLE_ATTACH_POINT", "h,u32->", {back->entity, DUFFLE_BACK});
+        r.held = back->entity, r.moving = S.clock, r.moves++;
+        say(fmt("rob: the full bag to their left hand, try %d", r.moves));
+        return true;
+    }
+    r.doing = "their bag is full, handing it to you", r.moving = r.swapping = NEVER;
+    if (robs_now(partner) && !interruptible(partner))
+        return true;
+    if (!can_give_now(partner, my_ped)) {
+        if (S.clock >= r.since) { // too far, most likely
+            r.since = S.clock + 2;
+            say(fmt("rob: can't hand it over from here, %.1f m, coming to you", apart(partner, my_ped)));
+            call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", {partner, my_ped, 20000, 1.5, 2.0});
+        }
+        return true;
+    }
+    for (const Bag& b : bags_of(my_ped, true))
+        r.had.insert(b.id);
+    say(fmt("rob: handing you the bag, they have: %s, %.1f m from you", bag_list(theirs).c_str(), apart(partner, my_ped)));
+    let_go();
+    give(partner, my_ped);
+    r.giving = S.clock, r.gives++;
+    return true;
+}
+
+// The game doesn't note down what a character it plays takes: the thing is gone and their bag stays empty. So the bag gets it from
+// here, as the scripts add something to an inventory (shared f_219db1, f_691d23): a script object with why, what, how many, into what.
+constexpr int FUMBLES = 20; // of a hundred grabs in a hurry
+
+static void took(int many)
+{
+    Robbing& r = *S.robbing;
+    static std::mt19937 dice{std::random_device{}()};
+    while (many > 0 && !r.grabbing.empty()) {
+        const bool fumbled = r.rush && std::uniform_int_distribution<int>(1, 100)(dice) <= FUMBLES;
+        const int before = many;
+        for (u32 item : r.grabbing.front())
+            if (many-- > 0) {
+                if (fumbled)
+                    r.dropped++;
+                else if (item != 0)
+                    r.owed.push_back(item);
+                else
+                    say("rob: something without a name was taken");
+            }
+        if (fumbled)
+            say(fmt("rob: in the hurry they lost %d pieces", before - std::max(many, 0)));
+        r.grabbing.pop_front();
+    }
+}
+
+static bool put_in(const Bag& bag, u32 item)
+{
+    Buf<16> inventory;
+    Guid guid = bag.id;
+    if (bag.own)
+        inventory.set(0, call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_OBJECT", "h->i32", {bag.entity}).i(-1));
+    if (!bag.own || inventory.i(0) == -1 || inventory.i(0) == 0)
+        return false; // only a bag that is a thing of its own: a real one is in the saved game
+    constexpr u32 LOOTED = 0xC53CD33B; // joaat("looted")
+    const u64 kind = 0xD21B3990DF027728; // what the call wants to be given (0x3EAE9EB)
+    Buf<0x20> type;
+    std::memcpy(type.d + 0x10, &kind, 8);
+    Buf<0x60> add; // the object's data starts at 8
+    const u64 at = reinterpret_cast<uintptr_t>(type.d);
+    std::memcpy(add.d, &at, 8);
+    add.set(8, static_cast<int>(LOOTED));
+    add.set(8 + 0x1C, static_cast<int>(item));
+    add.set(8 + 0x20, 1);
+    std::memcpy(add.d + 8 + 0x24, guid.b.data(), 16);
+    add.set(8 + 0x34, static_cast<int>(LOOT_SLOT));
+    add.set(8 + 0x38, -1);
+    const Ret done = call("INVENTORY::_INVENTORY_ADD_ITEM_BY_GUID", "i32,buf->i32", {inventory.i(0), add});
+    say(fmt("rob: into their bag: %08X, %.1f%% of a bag (%s)", item, percent(size_of(item)), done.text().c_str()));
+    return true;
+}
+
+static bool filling(const Bag& b) { return b.own && std::strcmp(b.where, "back") == 0; } // the one on their back
+
+static void pay_in(const std::vector<Bag>& theirs)
+{
+    Robbing& r = *S.robbing;
+    if (r.owed.empty())
+        return;
+    const auto own = std::find_if(theirs.begin(), theirs.end(), filling);
+    if (own == theirs.end()) {
+        status("rob bag", fmt("%d things wait for a bag to go into", static_cast<int>(r.owed.size())));
+        return;
+    }
+    if (own->fill >= FULL) { // the next one gets it
+        status("rob bag", fmt("%d things wait for the next bag", static_cast<int>(r.owed.size())));
+        return;
+    }
+    for (u32 item : r.owed)
+        put_in(*own, item);
+    r.owed.clear();
+}
+
+// Is a place on the other side of a case, seen from them? Then the way there is around it, and that can be out in the street.
+static bool behind(Handle ped, u32 site, const Thing& t, const std::array<float, 4>& to)
+{
+    Buf<0x60> spot;
+    const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {ped, true});
+    if (!here.ok || !call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {site, t.first, t.second, Handle{}, spot}).yes())
+        return false;
+    float a[4], b[4];
+    std::memcpy(a, here.r, 16);
+    std::memcpy(b, spot.d + 8, 16);
+    const double x = b[0] - a[0], y = b[1] - a[1], way = std::sqrt(x * x + y * y);
+    return way > 0.3 && ((to[0] - b[0]) * x + (to[1] - b[1]) * y) / way > 0.4;
+}
+
+// Customers and staff stand in the way, and going around them takes for ever. While they rob, no one near them stops them.
+static void walk_through(Handle my_ped, Handle partner)
+{
+    Robbing& r = *S.robbing;
+    if (S.clock < r.next_people)
+        return;
+    r.next_people = S.clock + 0.3;
+    constexpr int PEOPLE = 1; // as 2 is vehicles
+    int more = 0;
+    for (Handle someone : things_near(partner, 2.5, PEOPLE)) {
+        if (someone == my_ped || someone == partner || !call("ENTITY::IS_ENTITY_A_PED", "h->b", {someone}).yes())
+            continue;
+        double& since = r.through.try_emplace(someone.lo ^ someone.hi, -100).first->second;
+        if (S.clock - since < 5)
+            continue;
+        more += since < 0 ? 1 : 0;
+        since = S.clock;
+        call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", {partner, someone, false});
+    }
+    if (more != 0)
+        say(fmt("rob: %d people in the way, they can walk through them", more));
+}
+
+// What the choice of a smash may depend on: the weapon, how far from the place, the way they face. For the log.
+static std::string stance(Handle partner)
+{
+    const Robbing& r = *S.robbing;
+    Buf<16> weapon;
+    call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", {partner, weapon, 0, false});
+    const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+    float a[4];
+    std::memcpy(a, here.r, 16);
+    double way = -1, off = 0;
+    Buf<0x60> spot;
+    if (r.last_spot && call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {r.site, r.now->first, r.now->second, Handle{}, spot}).yes()) {
+        float c[4];
+        std::memcpy(c, spot.d + 8, 16);
+        way = std::hypot(double((*r.last_spot)[0]) - a[0], double((*r.last_spot)[1]) - a[1]);
+        off = std::remainder(std::atan2(double(a[0]) - c[0], double(c[1]) - a[1]) - call("ENTITY::GET_ENTITY_HEADING", "h->f32", {partner}).f(), 6.283185307) * 57.29578;
+        return fmt("weapon %08X, %.2f m from the place, %.2f m from the case, it is %.2f m up, facing %.0f degrees off", weapon.u(0), way, std::hypot(double(c[0]) - a[0], double(c[1]) - a[1]), double(c[2]) - a[2], off);
+    }
+    return fmt("weapon %08X", weapon.u(0));
+}
+
+static void break_glass(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    call("SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT", "u32,i32,i32,h,u32->", {r.site, r.now->first, r.now->second, partner, SMASHED});
+    r.told = r.since = S.clock, r.idle = NEVER;
+}
+
+// They walk as fast as they are told and brake late. Close to the place they slow down, so that they don't run past it.
+static void mind_the_speed(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    double way = 100;
+    if (const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true}); here.ok && r.spot) {
+        float a[4];
+        std::memcpy(a, here.r, 16);
+        way = std::hypot(double((*r.spot)[0]) - a[0], double((*r.spot)[1]) - a[1]);
+    }
+    const bool walks = r.rush && r.now && r.step <= 1;
+    const int cap = !walks ? 3 : way < 1.5 ? 1 : way < 3 ? 2 : 3;
+    if (cap != r.capped) {
+        r.capped = cap;
+        if (cap == 3)
+            call("PED::_CLEAR_PED_MAX_MOVE_BLEND_RATIO", "h->", {partner});
+        else
+            call("PED::SET_PED_MAX_MOVE_BLEND_RATIO", "h,f32->", {partner, cap == 1 ? 1.5 : 2.0});
+    }
+    call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", {partner, r.rush ? (cap == 1 ? 1.15 : 1.3) : 1.1});
+}
+
+static void follow_robbing(Handle my_ped, Handle partner)
+{
+    Robbing& r = *S.robbing;
+    if (!alive(my_ped) || !alive(partner) || my_ped == partner)
+        return end_robbing("someone is dead or gone", false);
+    if (in_vehicle(my_ped))
+        return end_robbing("you got in a vehicle");
+    if (apart(my_ped, partner) > ROB_AWAY)
+        return end_robbing("you walked away");
+    const std::vector<Bag> theirs = bags_of(partner, true);
+    if (const std::string now = bag_list(theirs) + on_them(partner); now != r.bags) {
+        r.bags = now, say("rob: they have: " + now);
+        const auto own = std::find_if(theirs.begin(), theirs.end(), filling);
+        if (own != theirs.end()) {
+            if (r.bag != own->id) {
+                if (!r.bag.empty())
+                    say(fmt("rob: another bag, the one before had %.1f%% in it%s", percent(r.in_bag), r.in_bag < FULL ? ": the game changed it" : ""));
+                r.bag = own->id, r.in_bag = 0, r.bags_had++;
+            }
+            if (own->fill > r.in_bag)
+                r.last = own->fill - r.in_bag, say(fmt("rob: %.1f%% more in their bag", percent(r.last)));
+            r.in_bag = own->fill;
+        }
+    }
+    r.doing = "";
+    // Out of the store: back in, to you or to where you both were.
+    const int inside = call("INTERIOR::GET_INTERIOR_FROM_ENTITY", "h->i32", {partner}).i();
+    if (r.home == 0)
+        r.home = inside;
+    status("rob inside", fmt("they are in interior %d, the store is %d", inside, r.home));
+    if (r.home != 0 && inside == 0 && r.giving == NEVER) { // not just another room
+        r.doing = "out of the store, coming back";
+        if (r.out_since == NEVER) {
+            r.out_since = S.clock;
+            say(fmt("rob: they are out of the store (%s), called back", r.now ? thing_name(*r.now).c_str() : "no case"));
+            if (r.now) {
+                if (int& how = r.direct[*r.now]; how == 0)
+                    how = 1, r.visits[*r.now]++;
+                else
+                    r.skipped.insert(*r.now);
+                r.now.reset();
+            }
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+            if (call("INTERIOR::GET_INTERIOR_FROM_ENTITY", "h->i32", {my_ped}).i() != 0)
+                call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", {partner, my_ped, 20000, 1.5, 2.0});
+            else
+                return end_robbing("you are both out of the store", false);
+        }
+        if (S.clock - r.out_since < 20)
+            return;
+        return end_robbing("they didn't come back into the store");
+    }
+    r.out_since = NEVER;
+    walk_through(my_ped, partner);
+    if (S.side && (!r.now || S.side->of != *r.now))
+        drop_side();
+    mind_the_speed(partner);
+    pay_in(theirs);
+    if (pass_bag(my_ped, partner, theirs) || !S.robbing)
+        return;
+    if (r.now) {
+        scout(partner);
+        const int left = left_in(r.site, *r.now);
+        if (left != r.left)
+            took(r.now->first == TILL ? 1 : r.left - left), pay_in(theirs), say(fmt("rob: %s, %d left, was %d", thing_name(*r.now).c_str(), left, r.left)), r.left = left, r.since = r.ended = S.clock, r.first = r.first == NEVER ? S.clock : r.first, r.tries = std::min(r.tries, 1);
+        if (r.walking != NEVER && left != 0) {
+            const double way = way_to(partner, r.site, *r.now);
+            const bool still = call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3;
+            if (!still || r.idle == NEVER)
+                r.idle = S.clock;
+            r.doing = fmt("walking closer, %.1f m to go", way);
+            if (way < NEAR_CASE || (S.clock - r.idle > 1.5 && way < TASK_REACH)) {
+                r.idle = NEVER;
+                return rob_thing(partner);
+            }
+            if (S.clock - r.idle < 2.5 && S.clock - r.walking < 25)
+                return;
+            say(fmt("rob: nothing comes of %s: they get no closer than %.1f m, %s", thing_name(*r.now).c_str(), way, r.visits[*r.now] + 1 >= ROB_VISITS ? "skipped" : "later"));
+            if (++r.visits[*r.now] >= ROB_VISITS)
+                r.skipped.insert(*r.now);
+            r.now.reset(), r.idle = r.walking = NEVER;
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+            return;
+        }
+        r.walking = NEVER;
+        if (r.hop != 0 && left != 0) {
+            const Ret at = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+            float here[4];
+            std::memcpy(here, at.r, 16);
+            const double way = std::hypot(double(r.hop_at[0]) - here[0], double(r.hop_at[1]) - here[1]), since = S.clock - r.hop_from;
+            r.doing = r.hop == 1 ? fmt("running at what is in the way, %.1f m", way) : "climbing over it";
+            if (r.hop == 1) {
+                // Only when they face it: a climb asked for with their back to it does nothing, and then they went around (seen in game).
+                const double off = std::remainder(std::atan2(double(here[0]) - r.hop_to[0], double(r.hop_to[1]) - here[1]) - call("ENTITY::GET_ENTITY_HEADING", "h->f32", {partner}).f(), 6.283185307);
+                if (std::abs(off) < 0.45 && (way < 0.85 || (since > 0.6 && call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3))) {
+                    call("TASK::TASK_CLIMB", "h,b->", {partner, true});
+                    r.hop = 2, r.hop_from = S.clock;
+                } else if (since < 3) {
+                    return;
+                }
+                if (r.hop == 2)
+                    return;
+            } else if (call("PED::IS_PED_CLIMBING", "h->b", {partner}).yes() && since < 4) {
+                r.climbed = true;
+                return;
+            } else if (since < 0.5) {
+                return;
+            } else if (!r.climbed && r.climbs < 3) { // it didn't take: once more
+                r.climbs++, r.hop_from = S.clock;
+                call("TASK::TASK_CLIMB", "h,b->", {partner, true});
+                return;
+            }
+            say(fmt("rob: %s: %s after %.1f seconds, now %.1f m from the case", thing_name(*r.now).c_str(), r.climbed ? "the climb is over" : r.hop == 2 ? "it can't be climbed" : "they never got to it", since, way_to(partner, r.site, *r.now)));
+            r.hop = 0, r.idle = NEVER, r.legs.erase(*r.now); // from here it is another way
+            return rob_thing(partner);
+        }
+        r.hop = 0;
+        if (r.target && left != 0) {
+            const Ret at = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+            float here[4];
+            std::memcpy(here, at.r, 16);
+            const double way = std::hypot(double((*r.target)[0]) - here[0], double((*r.target)[1]) - here[1]);
+            r.doing = fmt("going straight to the place, %.1f m to go", way);
+            const bool stands = call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.2;
+            if (!stands || r.idle == NEVER)
+                r.idle = S.clock;
+            if (way > 0.3 && S.clock - r.straight < 3 && S.clock - r.idle < 0.8)
+                return;
+            r.idle = NEVER;
+            if (way > 0.3 && way < 0.6) { // close enough: the rest of the way is on us
+                Handle to{};
+                float there[4] = {(*r.target)[0], (*r.target)[1], here[2], 0};
+                std::memcpy(static_cast<void*>(&to), there, 16);
+                call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", {partner, to, false, true, true, -1.0});
+            }
+            say(fmt("rob: %s: %.1f m from the place after %.1f seconds", thing_name(*r.now).c_str(), way, S.clock - r.straight));
+            r.target.reset(), r.tries = 0;
+            return rob_thing(partner);
+        }
+        const bool busy = robs_now(partner) || !interruptible(partner);
+        const bool still = call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3;
+        // They have the task but nothing below it: they stand there and don't get to it (seen in game).
+        const bool waits = busy && still && (r.way.empty() || r.way == " 16B");
+        if (left != 0 && waits && r.idle == NEVER)
+            r.idle = S.clock;
+        else if (left == 0 || !waits)
+            r.idle = NEVER;
+        static const char* STEPS[] = {"choosing what to take", "walking there", "smashing the glass", "smashing the glass", "at the till", "taking things", "done"};
+        r.doing = left == 0 ? "done with it, putting it away" : std::string(r.step >= 0 && r.step < 7 ? STEPS[r.step] : "nothing") + (waits ? fmt(", but standing there for %.1f s", S.clock - r.idle) : "");
+        // The place the game sends them to can be on the street side of the glass. Not out there.
+        r.outside = r.beyond = false;
+        if (left != 0 && r.ours && r.step == 1)
+            empty_hands(partner); // the game can pick the gun again on the way
+        const double far = way_to(partner, r.site, *r.now);
+        if (r.spot && left != 0) {
+            Handle to{};
+            std::memcpy(static_cast<void*>(&to), r.spot->data(), 12);
+            const int here = call("INTERIOR::GET_INTERIOR_FROM_ENTITY", "h->i32", {partner}).i(), there = call("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", {to}).i();
+            r.outside = here != 0 && there != here;
+            r.beyond = behind(partner, r.site, *r.now, *r.spot);
+            r.last_spot = r.spot;
+            status("rob spot", fmt("%s: %s the case, interior %d, they are in %d", thing_name(*r.now).c_str(), r.beyond ? "behind" : "this side of", there, here));
+        }
+        if (left != 0 && r.step == 1 && go_straight(partner)) // knows the place now, and was in the street for it before
+            return;
+        // Glass: when the game has no way for them to smash it, its task waits for good. Then the case gets what a blow gives it.
+        // Never moved by hand here, and not asked twice for a smash: both made them jump or walk in circles (seen in game).
+        if (left != 0 && r.ours && r.step == 1 && !r.outside && !r.beyond && r.tries < 2 && r.idle != NEVER && S.clock - r.idle > 1.2) { // the walk is over and nothing follows
+            r.idle = NEVER;
+            return rob_thing(partner);
+        }
+        if (r.way.find(" 89") != std::string::npos && r.step == 3 && r.ways.insert("smash" + thing_name(*r.now)).second)
+            say(fmt("rob: %s: they smash it themselves, action %08X, %s", thing_name(*r.now).c_str(), r.swing, stance(partner).c_str()));
+        const bool stuck = r.idle != NEVER && S.clock - r.idle > (r.step == 3 ? 0.4 : 1.2);
+        if (r.ours && r.moved == NEVER && !still && r.step <= 1)
+            r.moved = S.clock;
+        if (r.ours && r.there == NEVER && r.step >= 2)
+            r.there = S.clock;
+        // Most cases have no smash of their own: the task reaches through the glass. It goes when their hand gets there.
+        if (left != 0 && r.ours && r.intact && r.told == NEVER && r.grab_at != NEVER && S.clock - r.grab_at > GLASS_AFTER) {
+            say(fmt("rob: %s: the glass goes with the first grab", thing_name(*r.now).c_str()));
+            break_glass(partner);
+        }
+        if (left != 0 && r.whole && r.told == NEVER && ((stuck && r.step != 1) || r.outside || (r.beyond && !r.planned_way)) && far < 4) {
+            say(fmt("rob: %s: the glass is broken for them (step %d, %s, %s)", thing_name(*r.now).c_str(), r.step, stance(partner).c_str(), r.outside ? "the game sends them outside" : r.beyond ? "the game sends them behind it" : "standing there"));
+            break_glass(partner);
+            return;
+        }
+        if (r.told != NEVER && S.clock - r.told > 0.5 && S.clock - r.told < 100) {
+            say(fmt("rob: the glass is %s", r.intact ? "still whole" : "broken"));
+            r.told = -1000; // once for each
+        }
+        if (left != 0 && r.outside && !r.whole && S.clock - r.at > 1) {
+            say(fmt("rob: %s: the game sends them outside, later", thing_name(*r.now).c_str()));
+            if (++r.visits[*r.now] >= ROB_VISITS)
+                r.skipped.insert(*r.now);
+            r.now.reset(), r.idle = NEVER;
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+        }
+        if (!r.now)
+            return;
+        if (left == 0) {
+            if (!interruptible(partner) && S.clock - r.since < (r.rush ? 1.5 : 5))
+                return; // until their hands are free
+            // The game now plays the grab to its end, a second in which nothing happens. Leave it: with that cut short by
+            // CLEAR_PED_TASKS_IMMEDIATELY they shuffled about at the next case and never smashed its glass (seen in game).
+            {
+                const double got = std::min(r.got == NEVER ? r.at : r.got, r.first), there = std::min(r.there == NEVER ? r.first : r.there, r.first), moved = std::min(r.moved == NEVER ? there : r.moved, there);
+                const double reach = std::min(std::max(r.reach == NEVER ? r.first : r.reach, there), r.first);
+                say(fmt("rob: %s, %d things in %.1f seconds: %.1f until the last one let go, %.1f until they walk, %.1f walking, %.1f to reach out, %.1f to the first, %.1f taking, %.1f to finish%s", thing_name(*r.now).c_str(), r.full, S.clock - r.at,
+                    got - r.at, moved - got, there - moved, reach - there, r.first - reach, r.ended - r.first, S.clock - r.ended, S.side ? ", from behind" : ""));
+            }
+            r.emptied++, r.now.reset();
+        } else if (S.clock - r.since < (busy ? ROB_STUCK : r.told != NEVER ? 0.25 : ROB_STARTS) && !(r.idle != NEVER && S.clock - r.idle > ROB_IDLE)) {
+            return;
+        } else if ((r.tries >= 2 || r.idle != NEVER) && r.last_spot && r.direct[*r.now] == 0) { // help them to the place
+            say(fmt("rob: %s: %s (in combat: %s, falling: %s, others can disturb them: %s)", thing_name(*r.now).c_str(), r.idle != NEVER ? "they stand there" : busy ? "it takes too long" : "the task ended",
+                call("PED::IS_PED_IN_COMBAT", "h,h->b", {partner, Handle{}}).text().c_str(), call("PED::IS_PED_RAGDOLL", "h->b", {partner}).text().c_str(), call("PED::_GET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h->b", {partner}).yes() ? "no" : "yes"));
+            r.direct[*r.now] = 1;
+            go_straight(partner);
+            return;
+        } else if ((r.tries >= 3 || r.idle != NEVER) && S.side) {
+            say(fmt("rob: %s: nothing comes of it from behind, from the front then", thing_name(*r.now).c_str()));
+            r.front.insert(*r.now), r.direct[*r.now] = 0, r.tries = 0, r.idle = NEVER, r.last_spot.reset();
+            drop_side();
+            return rob_thing(partner);
+        } else if (r.tries >= 3 || r.idle != NEVER) { // the others first, then this one again
+            const int times = ++r.visits[*r.now];
+            say(fmt("rob: nothing comes of %s (%s, tasks:%s), %s", thing_name(*r.now).c_str(), r.idle != NEVER ? "standing there" : busy ? "takes too long" : "the task ended", r.way.c_str(), times >= ROB_VISITS ? "skipped" : "later"));
+            if (times >= ROB_VISITS)
+                r.skipped.insert(*r.now);
+            r.now.reset(), r.idle = NEVER;
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+        } else {
+            return rob_thing(partner);
+        }
+    }
+    std::pair<int, double> best;
+    for (const Thing& t : things_left(r.site)) {
+        if (r.skipped.count(t))
+            continue;
+        const auto seen = r.visits.find(t);
+        const std::pair<int, double> way{seen == r.visits.end() ? 0 : seen->second, leg_to(partner, t)};
+        if (!r.now || way < best)
+            r.now = t, best = way;
+    }
+    if (!r.now) {
+        if (const auto own = std::find_if(theirs.begin(), theirs.end(), filling); own != theirs.end()) { // was waiting for a new bag
+            for (u32 item : r.owed)
+                put_in(*own, item);
+            r.owed.clear();
+        }
+        show(r.emptied ? "Your partner has taken everything they can" : "Your partner couldn't take anything here");
+        return end_robbing("nothing left");
+    }
+    if (r.planned)
+        say(fmt("rob: %s is next, %.1f m to walk", thing_name(*r.now).c_str(), best.second));
+    r.got = r.moved = r.grab_at = r.reach = NEVER, r.ours = false, r.hop = 0;
+    r.planned_way = r.legs.count(*r.now) && std::min(r.legs[*r.now].front < 0 ? FAR : r.legs[*r.now].front, r.legs[*r.now].back < 0 ? FAR : r.legs[*r.now].back) < FAR;
+    r.full = r.left = left_in(r.site, *r.now), r.tries = 0, r.at = S.clock, r.grab = r.aim = 0, r.idle = r.told = NEVER, r.target.reset(), r.last_spot.reset(), r.there = r.first = r.ended = NEVER, r.step = -1, r.spot.reset(), r.whole = r.outside = false, r.grabbing.clear();
+    r.doing = "on to the next";
+    rob_thing(partner);
+    stop_asking(), r.to_ask.clear(), r.planned = false;
+    const auto leg = r.legs.find(*r.now); // for the side, should they need another try; from there the others are another way
+    std::map<Thing, Robbing::Leg> kept;
+    if (leg != r.legs.end())
+        kept.insert(*leg);
+    r.legs = kept;
+}
+
+// What your partner is doing, for the screen: facts on the left, marks where things are, their way as the game would plan it.
+static void look_at_robbing()
+{
+    const bool key = host::key_down("F7"), press = key && !S.debug_key;
+    S.debug_key = key;
+    if (press) {
+        menu_event("debug", !S.on["debug"]);
+        S.next_facts = 0;
+        show(S.on["debug"] ? "Robbery debug view on" : "Robbery debug view off");
+    }
+    if (!S.on["debug"] || !S.on["rob"]) {
+        S.facts.clear(), S.marks.clear(), S.way_points.clear();
+        if (S.path != -1)
+            call("PATH::_NAVMESH_CLEAR_REQUESTED_PATH", "i32->b", {S.path}), S.path = -1;
+        return;
+    }
+    if (S.clock < S.next_facts)
+        return;
+    S.next_facts = S.clock + 0.1;
+    S.facts.clear(), S.marks.clear();
+    const Handle my_ped = player_ped(), partner = partner_now();
+    if (!alive(partner) || partner == my_ped)
+        return;
+    const auto place = [](u32 site, const Thing& t, float (&at)[3]) {
+        Buf<0x60> spot;
+        const bool yes = call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {site, t.first, t.second, Handle{}, spot}).yes();
+        std::memcpy(at, spot.d + 8, 12);
+        return yes;
+    };
+    S.facts.push_back(std::string("BETTER CRIMS ") + VERSION + "   F7 hides this");
+    const u32 site = S.robbing ? S.robbing->site : store_here(my_ped);
+    if (site == 0) {
+        S.facts.push_back("Order: none. No store here");
+        return;
+    }
+    const std::vector<Thing> things = things_left(site);
+    for (const Thing& t : things) {
+        State::Mark m{{}, std::to_string(left_in(site, t)), 0};
+        if (S.robbing) {
+            const Robbing& r = *S.robbing;
+            m.look = r.skipped.count(t) ? 3 : r.now && *r.now == t ? 1 : r.visits.count(t) ? 2 : 0;
+        }
+        if (way_to(my_ped, site, t) < 25 && place(site, t, m.at))
+            S.marks.push_back(m);
+    }
+    const std::string name = player_is() == JASON ? "Lucia" : "Jason";
+    if (!S.robbing) {
+        S.facts.push_back(fmt("No order. %d cases or tills here have something", static_cast<int>(things.size())));
+    } else {
+        const Robbing& r = *S.robbing;
+        S.facts.push_back(name + (r.rush ? " RUSHES, " : " is ") + (r.doing.empty() ? std::string("choosing the next case") : r.doing) + (S.side ? " (from behind)" : ""));
+        if (r.dropped != 0)
+            S.facts.push_back(fmt("Lost in the hurry: %d pieces", r.dropped));
+        if (r.now)
+            S.facts.push_back(fmt("Case: %s, %d of %d left, glass %s", thing_name(*r.now).c_str(), r.left, r.full, r.intact ? "whole" : "broken"));
+        if (r.spot) {
+            const Ret from = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+            float a[4];
+            std::memcpy(a, from.r, 16);
+            const auto& to = *r.spot;
+            S.facts.push_back(fmt("Walks to: %.1f m away%s. %s", std::sqrt(std::pow(double(a[0]) - to[0], 2) + std::pow(double(a[1]) - to[1], 2)), r.outside ? ", OUTSIDE the store" : r.beyond ? ", BEHIND the case" : "", S.path_text.c_str()));
+            S.marks.push_back({{to[0], to[1], to[2]}, "walks here", 4});
+        }
+        if (r.notes != 0)
+            S.facts.push_back(fmt("Loot notes put right (your bag is full): %d", r.notes));
+        S.facts.push_back(fmt("Cases: %d done, %d later, %d skipped, %d to go", r.emptied, static_cast<int>(r.visits.size() - r.skipped.size()), static_cast<int>(r.skipped.size()), static_cast<int>(things.size())));
+    }
+    const std::string bags = bag_list(bags_of(partner, true)), mine = bag_list(bags_of(my_ped));
+    S.facts.push_back(name + "'s bag: " + (bags.empty() ? std::string("none") : bags));
+    S.facts.push_back("Your bag: " + (mine.empty() ? std::string("none") : mine));
+    // their way: asked for once a second, and drawn until there is a newer one
+    if (!S.robbing || !S.robbing->now) {
+        S.way_points.clear();
+        if (S.path == -1)
+            return;
+    }
+    if (S.path != -1) {
+        const int state = call("PATH::_NAVMESH_REQUESTED_PATH_QUERY_STATUS", "i32->u32", {S.path}).i();
+        if (state == 1 || S.clock - S.path_from > 3) {
+            S.way_points.clear();
+            const bool found = state == 1 && call("PATH::_NAVMESH_REQUESTED_PATH_WAYPOINTS_FOUND", "i32->b", {S.path}).yes();
+            const int many = found ? std::min(call("PATH::_NAVMESH_REQUESTED_PATH_NUM_WAYPOINTS", "i32->i32", {S.path}).i(), 40) : 0;
+            for (int i = 0; i < many; i++) {
+                const Ret at = call("PATH::_NAVMESH_REQUESTED_PATH_WAYPOINT_BY_INDEX", "i32,i32->v3", {S.path, i});
+                if (at.ok) {
+                    std::array<float, 4> point;
+                    std::memcpy(point.data(), at.r, 16);
+                    S.way_points.push_back(point);
+                }
+            }
+            S.path_text = found ? fmt("Route: %d points", many) : state == 1 ? "Route: none found" : "Route: no answer";
+            call("PATH::_NAVMESH_CLEAR_REQUESTED_PATH", "i32->b", {S.path});
+            S.path = -1;
+        }
+    } else if (S.robbing && S.robbing->now && S.robbing->asked == -1 && S.robbing->to_ask.empty() && S.clock - S.path_from > 1) {
+        Buf<16> to;
+        const Ret from = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+        float at[3];
+        if (S.robbing->spot)
+            std::memcpy(at, S.robbing->spot->data(), 12);
+        if (from.ok && (S.robbing->spot || place(site, *S.robbing->now, at))) {
+            std::memcpy(to.d, at, 12);
+            S.path = call("PATH::NAVMESH_REQUEST_PATH", "h,v3,v3,i32->i32", {partner, from.h(), Handle{to.q(0), to.q(8)}, 7}).i(-1);
+            S.path_from = S.clock;
+        }
+    }
+}
+
+static bool on_screen(const float* at, float& x, float& y) // parts of the screen's width and height
+{
+    Buf<16> world, sx, sy;
+    std::memcpy(world.d, at, 12);
+    if (!call("GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD", "v3,buf,buf->b", {Handle{world.q(0), world.q(8)}, sx, sy}).yes())
+        return false;
+    std::memcpy(&x, sx.d, 4);
+    std::memcpy(&y, sy.d, 4);
+    return x > 0 && x < 1 && y > 0 && y < 1;
+}
+
+// Where all that is on the screen now. Every tick, as the camera moves; nothing can be asked of the game while drawing.
+static void look_where()
+{
+    S.spots.clear();
+    if (!S.on["debug"] || S.facts.empty())
+        return;
+    State::Spot spot;
+    // The trail: from their feet along the game's route to where they walk; straight there while there is no route.
+    const Ret from = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner_now(), true});
+    if (from.ok && S.robbing && S.robbing->spot) {
+        std::array<float, 4> a{};
+        std::memcpy(a.data(), from.r, 16);
+        const float floor = S.way_points.empty() ? a[2] - 0.9f : S.way_points.front()[2];
+        a[2] = floor;
+        std::vector<std::array<float, 4>> corners = {a};
+        for (size_t i = 1; i < S.way_points.size(); i++) // the first is where they were when it was asked for
+            corners.push_back(S.way_points[i]);
+        std::array<float, 4> end = *S.robbing->spot;
+        end[2] = corners.back()[2];
+        corners.push_back(end);
+        int dots = 0;
+        for (size_t i = 0; i + 1 < corners.size(); i++) {
+            const auto &p = corners[i], &q = corners[i + 1];
+            const double length = std::hypot(double(q[0]) - p[0], double(q[1]) - p[1]);
+            for (double at = 0; at < length && dots < 70; at += 0.25, dots++) {
+                const float t = static_cast<float>(at / length), dot[3] = {p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t};
+                if (on_screen(dot, spot.x, spot.y))
+                    spot.look = S.way_points.empty() ? 5 : 4, spot.text.clear(), S.spots.push_back(spot);
+            }
+        }
+    }
+    for (const State::Mark& m : S.marks) {
+        if (on_screen(m.at, spot.x, spot.y))
+            spot.look = m.look == 4 ? 6 : m.look, spot.text = m.text, S.spots.push_back(spot);
+    }
+}
+
+static void draw_debug()
+{
+    if (!S.on["debug"] || S.facts.empty())
+        return;
+    // the trail first: the game draws only so many of these in a frame
+    for (const State::Spot& spot : S.spots) {
+        const double x = spot.x * ui::width(), y = spot.y * 1080, r = spot.look == 6 ? 16 : spot.look >= 4 ? 7 : spot.look == 1 ? 12 : 9;
+        ui::shape("circle", x - r - 2, y - r - 2, r * 2 + 4, r * 2 + 4, INK);
+        ui::shape("circle", x - r, y - r, r * 2, r * 2, spot.look == 5 || spot.look == 0 ? WHITE : spot.look == 2 || spot.look == 3 ? Color{150, 150, 150, 1} : PINK);
+    }
+    const auto tag = [](const std::string& text, double x, double y, double cap) {
+        ui::rect(x - 6, y - 6, static_cast<double>(text.size()) * cap * 0.95 + 12, cap + 12, INK);
+        ui::plain(text, x, y, ui::cap_size(cap), WHITE);
+    };
+    for (const State::Spot& spot : S.spots) {
+        const double x = spot.x * ui::width(), y = spot.y * 1080;
+        if (spot.look == 6)
+            tag("WALKS HERE", x + 24, y - 8, 15);
+        else if (spot.look == 1)
+            tag(spot.text + " left, next", x + 20, y - 8, 15);
+        else if (spot.look < 4)
+            tag(spot.text + (spot.look == 2 ? " later" : spot.look == 3 ? " skipped" : ""), x + 14, y - 6, 12);
+    }
+    const double left = 40, top = 50, step = 30, cap = 15;
+    const double high = 24 + step * static_cast<double>(S.facts.size()) + (S.notes.empty() ? 0 : 14 + 25 * static_cast<double>(S.notes.size()));
+    ui::rect(left - 16, top - 12, 800, high, {0, 0, 0, 0.72});
+    double y = top;
+    for (const std::string& fact : S.facts)
+        ui::plain(fact, left, y, ui::cap_size(cap), y == top ? PINK : WHITE), y += step;
+    y += 12;
+    for (const State::Note& note : S.notes)
+        ui::plain(fmt("%.0fs  ", S.clock - note.at) + note.text, left, y, ui::cap_size(12), {200, 200, 200, 1}), y += 25;
+}
+
+static void order_rob(Handle my_ped)
+{
+    if (S.robbing)
+        return end_robbing("you told them to stop");
+    const u32 site = store_here(my_ped);
+    if (site == 0 || things_left(site).empty())
+        return show("Nothing left to rob here");
+    say(fmt("rob: ordered, site %08X, you have: %s", site, bag_list(bags_of(my_ped)).c_str()));
+    S.robbing = Robbing{site, S.clock};
+    if (!speaks(my_ped) && !speaks(partner_now()))
+        speak(my_ped, partner_now(), WATCHING, false);
+}
+
+static void remove_rob_prompt()
+{
+    if (S.rob_prompt > 0 && call("PLAYER::IS_PLAYER_CONTROL_ON", "i32->b", {S.rob_prompt}).yes())
+        call("PLAYER::_UNREGISTER_STANDALONE_INTERACTION", "i32->", {S.rob_prompt});
+    S.rob_prompt = 0;
+}
+
+static void add_rob_prompt(Handle my_ped)
+{
+    for (size_t i = 0; i < std::size(ROB_ROWS); i++, S.rob_row = (S.rob_row + 1) % std::size(ROB_ROWS)) {
+        const u32 kind = ROB_ROWS[S.rob_row];
+        if ((S.prompt > 0 && kind == S.prompt_kind) || find_prompt(kind) != 0)
+            continue;
+        S.rob_prompt = new_prompt(kind, my_ped), S.rob_from = S.clock;
+        if (S.rob_prompt != 0)
+            dress_prompt(S.rob_prompt, S.robbing ? "STOP ROBBING" : "ROB THE PLACE");
+        return;
+    }
+    status("rob", "no row is free for R2");
+}
+
+// You look at your partner with empty hands while they rob: R2 makes them hurry, or stop hurrying. With or without L2, as the
+// game's own row to hand over a bag.
+static void sync_rush(Handle my_ped, Handle partner)
+{
+    const bool down = host::pad_down("RT"), pressed = down && !S.rush_down;
+    S.rush_down = down;
+    S.rush_hint.reset();
+    const char* why = !S.robbing ? "no robbery" : S.menu_open || S.clock - S.robbing->from < 0.25 ? "the menu" : in_vehicle(my_ped) ? "in a vehicle" : !alive(partner) || apart(my_ped, partner) > 15 ? "too far"
+        : call("WEAPON::IS_PED_ARMED", "h,i32->b", {my_ped, 7}).yes() ? "you hold a weapon" : nullptr;
+    if (S.robbing)
+        status("rush row", why ? std::string("not there: ") + why : "there when you look at them");
+    if (why)
+        return;
+    const Ret at = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+    float where[4], x = 0, y_at = 0;
+    std::memcpy(where, at.r, 16);
+    if (!at.ok || !on_screen(where, x, y_at) || std::abs(x - 0.5) > 0.2 || std::abs(y_at - 0.5) > 0.45)
+        return;
+    shown_button();
+    S.rush_hint = State::RushHint{S.robbing->rush};
+    static const u32 HITS[] = {host::joaat("INPUT_ATTACK"), host::joaat("INPUT_MELEE_ATTACK"), host::joaat("INPUT_MELEE_ATTACK_LIGHT"), host::joaat("INPUT_MELEE_ATTACK_HEAVY")}; // no blow for your partner
+    for (u32 control : HITS)
+        call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, control, true});
+    if (!pressed)
+        return;
+    S.robbing->rush = !S.robbing->rush;
+    say(S.robbing->rush ? "rob: told to hurry" : "rob: told to slow down");
+    stop_asking(), S.robbing->to_ask.clear(), S.robbing->planned = false; // over things or around them: the ways are other ones now
+    constexpr u32 HURRY = 0xEDCB840D; // what your partner says when they wait for you in a robbery (story, Behaviours.Robbery)
+    if (S.robbing->rush && !speaks(my_ped) && !speaks(partner))
+        speak(my_ped, partner, HURRY, true);
+    if (S.robbing->now && S.robbing->giving == NEVER && S.robbing->left == S.robbing->full && S.robbing->walking == NEVER && !S.robbing->target)
+        rob_thing(partner); // on their way: again, at the new speed
+}
+
+static void sync_rob()
+{
+    S.part = "rob";
+    const bool r2 = host::pad_down("RT"), pressed = r2 && !S.r2_down;
+    S.r2_down = r2;
+    if (S.broken["rob"]) {
+        S.rob_prompt = 0, S.robbing.reset();
+        return;
+    }
+    if (!S.on["rob"]) {
+        remove_rob_prompt();
+        if (S.robbing)
+            end_robbing("switched off");
+        return;
+    }
+    const Handle my_ped = player_ped(), partner = partner_now();
+    if (S.menu_opened) {
+        std::string why;
+        if (host::mission() || in_cutscene() || swapping() || !who(player_is()))
+            why = "not in missions and cutscenes";
+        else if (!exists(my_ped) || partner == my_ped || !alive(partner))
+            why = "your partner is not here";
+        else if (in_vehicle(my_ped) || in_vehicle(partner))
+            why = "one of you is in a vehicle";
+        else if (!S.robbing) {
+            const u32 site = store_here(my_ped);
+            const std::vector<Thing> things = site ? things_left(site) : std::vector<Thing>{};
+            std::string counts;
+            for (int kind : {1, TILL, 4, 5, 7, 8, CASE, 14})
+                counts += fmt(" %d:%d", kind, site ? call("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "u32,i32->i32", {site, kind}).i() : 0);
+            status("rob site", fmt("%08X, things by kind%s, %d with something in it", site, counts.c_str(), static_cast<int>(things.size())));
+            if (things.empty())
+                why = site ? "nothing left here" : "no store here";
+        }
+        if (why.empty())
+            add_rob_prompt(my_ped);
+        status("rob", why.empty() ? (S.robbing ? "R2 offered: stop" : "R2 offered") : "no R2: " + why);
+    } else if (S.menu_open && S.rob_prompt > 0) {
+        if (pressed) {
+            say("rob: R2");
+            remove_rob_prompt();
+            S.last_status.erase("rob");
+            order_rob(my_ped);
+        } else {
+            give_button(S.rob_prompt, ROB_ROWS[S.rob_row], R2_NAMES, S.r2_number, "rob button");
+            place_prompt();
+            if (S.rob_from != NEVER && S.clock - S.rob_from > 0.25) {
+                S.rob_from = NEVER;
+                const u64 object = prompt_object(S.rob_prompt);
+                const bool shown = !call("PLAYER::_IS_INTERACTION_DISABLED", "i32->b", {S.rob_prompt}).yes() && !call("PLAYER::_IS_INTERACTION_INACTIVE", "i32->b", {S.rob_prompt}).yes();
+                status("rob prompt", fmt("%s, %s", shown ? "shown by the game" : "not shown", looks(object).c_str()));
+                if (!shown && S.rob_tries < 3) {
+                    S.rob_tries++;
+                    remove_rob_prompt();
+                    S.rob_row = (S.rob_row + 1) % std::size(ROB_ROWS);
+                    add_rob_prompt(my_ped);
+                }
+            }
+        }
+    } else if (!S.menu_open && S.rob_prompt != 0) {
+        remove_rob_prompt();
+        S.last_status.erase("rob");
+    }
+    if (S.rob_prompt != 0 || (S.keep_r2 && r2)) { // R2 is for the menu now, not for shooting
+        static const u32 ATTACK = host::joaat("INPUT_ATTACK");
+        call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, ATTACK, true});
+        S.keep_r2 = true;
+    } else {
+        S.keep_r2 = false;
+    }
+    S.part = "rush"; // a part of its own: when it fails, the robbery goes on
+    if (!S.broken["rush"])
+        sync_rush(my_ped, partner);
+    else
+        S.rush_hint.reset();
+    S.part = "rob";
+    if (!S.robbing) {
+        if (S.clock >= S.next_watch && alive(partner) && partner != my_ped && !in_cutscene()) { // where their bags go when no one looks
+            S.next_watch = S.clock + 0.5;
+            const std::string bags = bag_list(bags_of(partner, true));
+            status("partner bags", fmt("%s%s", bags.empty() ? "none" : bags.c_str(), in_vehicle(partner) ? ", in a vehicle" : ""));
+        }
+        return;
+    }
+    bool other = false;
+    for (const char* button : {"A", "B", "X", "Y", "LB", "LT"})
+        other = other || host::pad_down(button);
+    if (S.menu_open && other)
+        return end_robbing("another order", false);
+    if (host::mission() || swapping())
+        return end_robbing(host::mission() ? "a mission" : "you switch characters", false);
+    if (!in_cutscene())
+        sweep(partner);
+    if (S.clock >= S.robbing->next && !in_cutscene()) {
+        S.robbing->next = S.clock + 0.1;
+        follow_robbing(my_ped, partner);
+    }
+}
+
 // main ------------------------------------------------------------------------------------------
 
 static void reset()
 {
+    lower_limits();
+    drop_side();
+    S.rush_hint.reset();
     release_look();
     S.change.reset(), S.dressing.reset(), S.mine_before.reset(), S.mine_changed = false;
     S.handing.reset(), S.bags_seen.clear();
@@ -3450,7 +5311,7 @@ static void mod_start()
     S = State{};
     S.first_known = host::get("bottom_first");
     for (auto& [key, value] : S.on)
-        value = host::get(key);
+        value = key != "debug" && host::get(key); // that one is for testing: always off at the start
     if (host::get("seat_apart")) // the mod or the game stopped while your partner waited in a car
         S.mend_at = 5;
     make_menu();
@@ -3479,10 +5340,13 @@ static void mod_tick(double dt)
     timed("wheel", sync_wheel);
     timed("first person", sync_first);
     timed("wall", sync_wall);
+    timed("menu", sync_menu);
     timed("seat", sync_seat);
+    timed("rob", sync_rob);
+    timed("debug", [] { look_at_robbing(), look_where(); });
     // the first seconds let VISE fetch the game's font and buttons; after that it only runs while something is drawn
-    if (S.kit_ok && (S.view || S.draw_prompt || S.drawn || S.clock < 30)) {
-        S.drawn = S.view.has_value() || S.draw_prompt;
+    if (S.kit_ok && (S.view || S.draw_prompt || S.rush_hint || !S.facts.empty() || S.drawn || S.clock < 30)) {
+        S.drawn = S.view.has_value() || S.draw_prompt || S.rush_hint || !S.facts.empty();
         timed("drawing", [&] { S.kit_ok = ui::tick(dt, draw_all); });
         if (!S.kit_ok)
             say("wheel: drawing failed, messages are used instead");

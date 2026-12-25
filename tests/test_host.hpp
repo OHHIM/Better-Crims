@@ -115,12 +115,20 @@ bool read(u64 at, void* to, size_t size, bool store)
 }
 
 bool starts(u64, const char*) { return true; }
-u64 run(u64 at, u64 a, u64 b)
+bool write(u64 at, const void* from, size_t size)
 {
     uint32_t v = 0;
-    if (b != 0)
+    std::memcpy(&v, from, std::min<size_t>(size, 4));
+    field({"memory", "write"}); lua_pushnumber(L, static_cast<double>(at)); lua_pushnumber(L, v); lua_pushnumber(L, static_cast<double>(size)); run_lua(3, 0);
+    return true;
+}
+u64 run(u64 at, u64 a, u64 b, u64 c, u64 d)
+{
+    uint32_t v = static_cast<uint32_t>(b);
+    if (b >= 0x700000000000)
         std::memcpy(&v, reinterpret_cast<const void*>(b), 4);
-    field({"memory", "run"}); lua_pushnumber(L, static_cast<double>(at)); lua_pushnumber(L, static_cast<double>(a)); lua_pushnumber(L, v); run_lua(3, 1);
+    field({"memory", "run"}); lua_pushnumber(L, static_cast<double>(at)); lua_pushnumber(L, static_cast<double>(a)); lua_pushnumber(L, v);
+    lua_pushnumber(L, static_cast<double>(b)); lua_pushnumber(L, static_cast<double>(c)); run_lua(5, 1);
     const u64 out = static_cast<u64>(lua_tonumber(L, -1));
     lua_pop(L, 1);
     return out;
@@ -194,6 +202,7 @@ void line(double x1, double y1, double x2, double y2, double thick, const Color&
 bool icon(const char* name, double x, double y, double w, double h, const Color& c) { kit("icon", true); lua_pushstring(L, name); numbers({x, y, w, h}); color(c); run_lua(6, 1); const bool yes = lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
 void text(const std::string& t, double x, double y, double size, const Color& c) { kit("text", false); lua_pushstring(L, t.c_str()); numbers({x, y}); lua_newtable(L); lua_pushnumber(L, size); lua_setfield(L, -2, "size"); color(c); lua_setfield(L, -2, "color"); run_lua(4, 0); }
 double cap_size(double cap) { kit("cap_size", true); lua_pushnumber(L, cap); run_lua(1, 1); const double v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
+void plain(const std::string& t, double left, double top, double size, const Color& c) { text(t, left, top, size, c); }
 void label(const std::string& t, double left, double top, double size) { text(t, left, top, size, {249, 249, 249, 1}); }
 double hint(const char* picture, const std::string& t, bool disabled, double right, double top)
 {
@@ -219,6 +228,36 @@ int main(int argc, char** argv)
     L = luaL_newstate();
     luaL_openlibs(L);
     const auto give_lua = [](const char* name, lua_CFunction f) { lua_pushcfunction(L, f, name); lua_setglobal(L, name); };
+    give_lua("NUMBER_AT", [](lua_State* l) { // 4 bytes of the mod's own
+        unsigned v = 0;
+        std::memcpy(&v, reinterpret_cast<const void*>(static_cast<uintptr_t>(lua_tonumber(l, 1))), 4);
+        lua_pushunsigned(l, v);
+        return 1;
+    });
+    give_lua("ADD_TYPE", [](lua_State* l) {
+        size_t size = 0;
+        const char* object = nullptr;
+        std::memcpy(&object, lua_tobuffer(l, 1, &size), 8);
+        unsigned name = 0;
+        std::memcpy(&name, object + 0x10, 4);
+        lua_pushunsigned(l, name);
+        return 1;
+    });
+    give_lua("PUT_NUMBER", [](lua_State* l) {
+        const float f = static_cast<float>(lua_tonumber(l, 2));
+        const unsigned u = lua_tounsigned(l, 2);
+        std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(lua_tonumber(l, 1))), lua_toboolean(l, 3) ? static_cast<const void*>(&f) : &u, 4);
+        return 0;
+    });
+    give_lua("TYPE_AT", [](lua_State* l) { // the name of a script object's type, from the pointer it starts with
+        size_t size = 0;
+        const char* object = nullptr;
+        std::memcpy(&object, lua_tobuffer(l, 1, &size), 8);
+        unsigned name = 0;
+        std::memcpy(&name, object + 0x18, 4);
+        lua_pushunsigned(l, name);
+        return 1;
+    });
     give_lua("MOD_START", [](lua_State*) { mod_start(); return 0; });
     give_lua("MOD_TICK", [](lua_State* l) { mod_tick(lua_tonumber(l, 1)); return 0; });
     give_lua("MOD_DRAW", [](lua_State*) { if (ui::g_draw) ui::g_draw(); return 0; });

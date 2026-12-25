@@ -285,7 +285,12 @@ bool starts(u64 at, const char* bytes)
             return false;
     return true;
 }
-u64 run(u64 at, u64 a, u64 b) { return reinterpret_cast<u64 (*)(u64, u64)>(at)(a, b); }
+u64 run(u64 at, u64 a, u64 b, u64 c, u64 d) { return reinterpret_cast<u64 (*)(u64, u64, u64, u64)>(at)(a, b, c, d); }
+bool write(u64 at, const void* from, size_t size) // false when it can't be written
+{
+    SIZE_T done = 0;
+    return at >= 0x10000 && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(at), from, size, &done) && done == size;
+}
 void log(const std::string& line) { log_line(line); }
 
 double seconds()
@@ -388,7 +393,7 @@ void remove(const std::string& key) { if (g_settings.erase(key)) save(); }
 
 bool key_down(const char* name)
 {
-    static const std::map<std::string, int> KEY_CODES = {{"LEFT", VK_LEFT}, {"TAB", VK_TAB}, {"SPACE", VK_SPACE}, {"SHIFT", VK_SHIFT}, {"MOUSE1", VK_LBUTTON}, {"MOUSE2", VK_RBUTTON}};
+    static const std::map<std::string, int> KEY_CODES = {{"LEFT", VK_LEFT}, {"F7", VK_F7}, {"TAB", VK_TAB}, {"SPACE", VK_SPACE}, {"SHIFT", VK_SHIFT}, {"MOUSE1", VK_LBUTTON}, {"MOUSE2", VK_RBUTTON}};
     DWORD process = 0;
     const HWND window = GetForegroundWindow();
     if (!window || !GetWindowThreadProcessId(window, &process) || process != GetCurrentProcessId())
@@ -649,6 +654,7 @@ double hint(const char* picture, const std::string& words, bool disabled, double
     return left - 17 * K;
 }
 
+void plain(const std::string& words, double left, double top, double size, const Color& c) { letters(words, left, top, size, c, 0.6); } // from the left, no edge
 void label(const std::string& words, double left, double top, double size)
 {
     const double edge = 1.5 * K, gap = 1.3 * K;

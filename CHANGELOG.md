@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.20-rc.1
+
+Test version.
+
+- Robbing stores: a new order in your partner's menu, on R2. They empty the display cases into their stash bag, or the tills in a store without any, and hand you the bag when it is full.
+- Rush: look at your partner with no weapon in your hand and press R2 while they rob. They are faster, but lose one grab in five.
+- Passenger seat: if your last car is gone, your partner takes another car near you.
+- First person: a short click of R3 also works in a car.
+- F7 shows what your partner is doing in a robbery. It is off when the game starts.
+
 ## 1.8.7
 
 - Passenger seat: a new order in your partner's menu, on L2. It sends them to the passenger seat of the last car you used, moves them over when they are at the wheel, and calls them out again.
