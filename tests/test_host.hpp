@@ -1,0 +1,220 @@
+// Connects the mod to the pretend game in tests/mod_checks.luau (Luau), so the checks run the same code as the plugin.
+#include "lua.h"
+#include "lualib.h"
+#include "luacode.h"
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <unordered_map>
+
+static lua_State* L;
+
+// The pretend game uses words where the game has numbers (outfit items, looks, joaat): each word gets a number of its own.
+static std::unordered_map<std::string, u64> g_number;
+static std::unordered_map<u64, std::string> g_word;
+static u64 number_of(const std::string& word, u64 from)
+{
+    auto [at, fresh] = g_number.try_emplace(word, from + g_number.size() + 1);
+    if (fresh) g_word[at->second] = word;
+    return at->second;
+}
+
+static std::string error_text() { std::string s = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"; lua_pop(L, 1); return s; }
+static void field(std::initializer_list<const char*> path)
+{
+    lua_getglobal(L, "vise");
+    for (const char* p : path) { lua_getfield(L, -1, p); lua_remove(L, -2); }
+}
+static void run_lua(int args, int results) { if (lua_pcall(L, args, results, 0)) luaL_errorL(L, "%s", error_text().c_str()); }
+
+namespace host {
+bool available() { field({"native", "available"}); run_lua(0, 1); const bool yes = lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
+
+bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out, std::string& why)
+{
+    std::vector<std::string> types;
+    const std::string all = sig, returns = all.substr(all.find("->") + 2);
+    std::stringstream in(all.substr(0, all.find("->")));
+    for (std::string t; std::getline(in, t, ',');) types.push_back(t);
+    if (types.size() != n) { std::cerr << "argument count of " << name << "\n"; std::exit(3); }
+    const int top = lua_gettop(L);
+    std::vector<std::pair<int, size_t>> buffers;
+    lua_newtable(L); // keeps the buffers
+    const int keep = lua_gettop(L);
+    field({"native", "call"});
+    lua_pushstring(L, name);
+    lua_pushstring(L, sig);
+    for (size_t i = 0; i < n; i++) {
+        const Arg& a = args[i];
+        const std::string& t = types[i];
+        const Arg::Kind want = t == "h" || t == "v3" ? Arg::Entity : t == "buf" ? Arg::Memory : t == "f32" ? Arg::Real : Arg::Num;
+        if (a.kind != want) { std::cerr << "argument " << i + 1 << " of " << name << " is not a " << t << "\n"; std::exit(3); }
+        if (t == "h" || t == "v3") {
+            const Handle h{a.a, a.b};
+            if (a.b == ~0ull) lua_pushstring(L, g_word[a.a].c_str());
+            else lua_pushlstring(L, reinterpret_cast<const char*>(&h), 16);
+        } else if (t == "buf") {
+            void* b = lua_newbuffer(L, a.size);
+            std::memcpy(b, reinterpret_cast<void*>(a.a), a.size);
+            lua_pushvalue(L, -1);
+            lua_rawseti(L, keep, static_cast<int>(i) + 1);
+        } else if (t == "b") lua_pushboolean(L, a.a != 0);
+        else if (t == "f32") lua_pushnumber(L, a.f);
+        else if (t == "i32") lua_pushnumber(L, static_cast<int32_t>(static_cast<u32>(a.a)));
+        else if (g_word.count(a.a) && (t == "u64" || !std::strncmp(name, "PAD::", 5))) lua_pushstring(L, g_word[a.a].c_str());
+        else lua_pushnumber(L, static_cast<double>(static_cast<u32>(a.a)));
+    }
+    const bool fine = lua_pcall(L, static_cast<int>(n) + 2, returns == "v3" ? 3 : 1, 0) == 0;
+    if (!fine) {
+        why = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
+        // a check inside the pretend game (assert) is a mistake of the mod, "boom" is a game function that fails
+        if (why.find("boom") == std::string::npos) { std::cerr << "FAILED inside " << name << ": " << why << "\n"; std::exit(3); }
+    } else {
+        for (size_t i = 0; i < n; i++) {
+            if (types[i] != "buf") continue;
+            lua_rawgeti(L, keep, static_cast<int>(i) + 1);
+            size_t size = 0;
+            std::memcpy(reinterpret_cast<void*>(args[i].a), lua_tobuffer(L, -1, &size), args[i].size);
+            lua_pop(L, 1);
+        }
+        if (returns == "v3") {
+            const float v[4] = {float(lua_tonumber(L, -3)), float(lua_tonumber(L, -2)), float(lua_tonumber(L, -1)), 0};
+            std::memcpy(out.r, v, 16);
+        } else if (returns == "h") {
+            size_t size = 0;
+            const char* s = lua_tolstring(L, -1, &size);
+            if (size == 16) std::memcpy(out.r, s, 16);
+            else out.r[0] = number_of(std::string(s, size), 0xF000000000ull), out.r[1] = ~0ull;
+        } else if (returns == "u64") {
+            const std::string s = lua_tostring(L, -1);
+            out.r[0] = s.size() == 18 && s[1] == 'x' ? std::strtoull(s.c_str(), nullptr, 16) : number_of(s, 0xF000000000ull);
+        } else if (returns == "f32") {
+            const float f = float(lua_tonumber(L, -1));
+            std::memcpy(out.r, &f, 4);
+        } else if (returns == "b") out.r[0] = lua_toboolean(L, -1);
+        else if (!returns.empty()) out.r[0] = static_cast<u32>(static_cast<int64_t>(lua_tonumber(L, -1)));
+    }
+    lua_settop(L, top);
+    return fine;
+}
+
+bool read(u64 at, void* to, size_t size, bool store)
+{
+    const int top = lua_gettop(L);
+    field({"memory", "read"});
+    if (store) lua_pushstring(L, fmt("0x%016llX", static_cast<unsigned long long>(at)).c_str());
+    else lua_pushnumber(L, static_cast<double>(at));
+    lua_pushnumber(L, static_cast<double>(size));
+    run_lua(2, 1);
+    size_t got = 0;
+    const void* b = lua_tobuffer(L, -1, &got);
+    if (b) std::memcpy(to, b, size);
+    lua_settop(L, top);
+    return b != nullptr;
+}
+
+void log(const std::string& line) { field({"log"}); lua_pushstring(L, line.c_str()); run_lua(1, 0); }
+double seconds() { field({"time", "clock"}); run_lua(0, 1); const double t = lua_tonumber(L, -1); lua_pop(L, 1); return t; }
+void subtitle(const std::string& text) { field({"subtitle", "show"}); lua_pushstring(L, text.c_str()); lua_pushnumber(L, 4000); run_lua(2, 0); }
+bool mission() { field({"story", "is_mission_active"}); run_lua(0, 1); const bool yes = lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
+
+bool get(const std::string& key, std::string& value)
+{
+    field({"storage", "get"}); lua_pushstring(L, key.c_str()); run_lua(1, 1);
+    const bool is = lua_type(L, -1) == LUA_TSTRING;
+    if (is) value = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    return is;
+}
+bool get(const std::string& key) { field({"storage", "get"}); lua_pushstring(L, key.c_str()); run_lua(1, 1); const bool yes = lua_isboolean(L, -1) && lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
+void set(const std::string& key, const std::string& value) { field({"storage", "set"}); lua_pushstring(L, key.c_str()); lua_pushstring(L, value.c_str()); run_lua(2, 0); }
+void set(const std::string& key, bool value) { field({"storage", "set"}); lua_pushstring(L, key.c_str()); lua_pushboolean(L, value); run_lua(2, 0); }
+void remove(const std::string& key) { field({"storage", "remove"}); lua_pushstring(L, key.c_str()); run_lua(1, 0); }
+
+static bool down(const char* what, const char* name) { field({"input", what}); lua_pushstring(L, name); run_lua(1, 1); const bool yes = lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
+bool key_down(const char* name) { return down("is_down", name); }
+bool pad_down(const char* name) { return down("pad_is_down", name); }
+double pad_axis(const char* name) { field({"input", "pad_axis"}); lua_pushstring(L, name); run_lua(1, 1); const double v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
+std::string pad_type() { field({"input", "pad_type"}); run_lua(0, 1); const std::string s = lua_tostring(L, -1); lua_pop(L, 1); return s; }
+std::string pad_about() { return "test"; }
+u32 joaat(const std::string& text) { return static_cast<u32>(number_of(text, 0xF0000000)); }
+bool slowest(std::string& text)
+{
+    text = "other 25.0 ms (average 1.00), quick 3.0 ms (average 2.00)"; // only VISE's Luau side has this list
+    return true;
+}
+
+// The menu goes through VISE's own menu_bridge.luau here, see run_tests.py.
+static void menu(const char* f, std::initializer_list<const char*> texts, int value = -1)
+{
+    lua_getglobal(L, "TEST_MENU"); lua_getfield(L, -1, f); lua_remove(L, -2);
+    for (const char* t : texts) lua_pushstring(L, t);
+    if (value >= 0) lua_pushboolean(L, value);
+    run_lua(static_cast<int>(texts.size()) + (value >= 0), 0);
+}
+void menu_begin(const char* id, const char* title, const char* about) { menu("begin", {id, title, about}); }
+void menu_toggle(const char* id, const char* label, const char* about, bool value) { menu("toggle", {id, label, about}, value); }
+void menu_action(const char* id, const char* label, const char* about) { menu("action", {id, label, about}); }
+void menu_end() { menu("finish", {}); }
+void menu_poll() { menu("poll", {}); }
+} // namespace host
+
+namespace ui {
+static void (*g_draw)();
+static bool kit(const char* f, bool draw)
+{
+    lua_getglobal(L, "TEST_KIT");
+    if (!lua_istable(L, -1)) { lua_pop(L, 1); return false; }
+    if (draw) { lua_getfield(L, -1, "draw"); lua_remove(L, -2); }
+    lua_getfield(L, -1, f); lua_remove(L, -2);
+    return true;
+}
+static void color(const Color& c) { lua_newtable(L); for (int i = 0; i < 4; i++) { lua_pushnumber(L, c[i]); lua_rawseti(L, -2, i + 1); } }
+static void numbers(std::initializer_list<double> list) { for (double v : list) lua_pushnumber(L, v); }
+static int turned(double turn) { if (turn == NO_TURN) return 0; lua_pushnumber(L, turn); return 1; }
+bool ready() { lua_getglobal(L, "TEST_KIT"); const bool yes = lua_istable(L, -1); lua_pop(L, 1); return yes; }
+bool tick(double dt, void (*draw)()) { g_draw = draw; if (!kit("tick", false)) return true; lua_pushnumber(L, dt); run_lua(1, 0); return true; }
+double width() { kit("width", false); run_lua(0, 1); const double w = lua_tonumber(L, -1); lua_pop(L, 1); return w; }
+void rect(double x, double y, double w, double h, const Color& c, double turn) { kit("rect", true); numbers({x, y, w, h}); color(c); const int n = turned(turn); run_lua(5 + n, 0); }
+void round_rect(double x, double y, double w, double h, double r, const Color& c) { kit("round_rect", true); numbers({x, y, w, h, r}); color(c); run_lua(6, 0); }
+void shape(const char* name, double x, double y, double w, double h, const Color& c, double turn) { kit("shape", true); lua_pushstring(L, name); numbers({x, y, w, h}); color(c); const int n = turned(turn); run_lua(6 + n, 0); }
+void line(double x1, double y1, double x2, double y2, double thick, const Color& c) { kit("line", true); numbers({x1, y1, x2, y2, thick}); color(c); run_lua(6, 0); }
+bool icon(const char* name, double x, double y, double w, double h, const Color& c) { kit("icon", true); lua_pushstring(L, name); numbers({x, y, w, h}); color(c); run_lua(6, 1); const bool yes = lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
+void text(const std::string& t, double x, double y, double size, const Color& c) { kit("text", false); lua_pushstring(L, t.c_str()); numbers({x, y}); lua_newtable(L); lua_pushnumber(L, size); lua_setfield(L, -2, "size"); color(c); lua_setfield(L, -2, "color"); run_lua(4, 0); }
+double cap_size(double cap) { kit("cap_size", true); lua_pushnumber(L, cap); run_lua(1, 1); const double v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
+double hint(const char* picture, const std::string& t, bool disabled, double right, double top)
+{
+    kit("hints", false);
+    lua_newtable(L); lua_newtable(L);
+    lua_pushstring(L, picture); lua_rawseti(L, -2, 1);
+    lua_pushstring(L, t.c_str()); lua_rawseti(L, -2, 2);
+    lua_pushboolean(L, disabled); lua_setfield(L, -2, "disabled");
+    lua_rawseti(L, -2, 1);
+    numbers({right, top});
+    run_lua(3, 1);
+    const double left = lua_tonumber(L, -1); lua_pop(L, 1);
+    return left;
+}
+} // namespace ui
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) return 2;
+    std::ifstream in(argv[1], std::ios::binary);
+    std::stringstream text; text << in.rdbuf();
+    const std::string source = text.str();
+    L = luaL_newstate();
+    luaL_openlibs(L);
+    const auto give_lua = [](const char* name, lua_CFunction f) { lua_pushcfunction(L, f, name); lua_setglobal(L, name); };
+    give_lua("MOD_START", [](lua_State*) { mod_start(); return 0; });
+    give_lua("MOD_TICK", [](lua_State* l) { mod_tick(lua_tonumber(l, 1)); return 0; });
+    give_lua("MOD_DRAW", [](lua_State*) { if (ui::g_draw) ui::g_draw(); return 0; });
+    give_lua("MOD_MENU", [](lua_State* l) { menu_event(lua_tostring(l, 1), lua_toboolean(l, 2)); return 0; });
+    give_lua("MOD_UNLOAD", [](lua_State*) { release_look(); return 0; });
+    size_t size = 0;
+    char* code = luau_compile(source.data(), source.size(), nullptr, &size);
+    const int bad = luau_load(L, "checks", code, size, 0);
+    if (bad || lua_pcall(L, 0, 0, 0)) { std::cerr << error_text() << "\n"; return 1; }
+    return 0;
+}

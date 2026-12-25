@@ -1,0 +1,638 @@
+-- Checks for BetterCrims.luau. The gun and outfit values are the ones from the first in-game test.
+local J, L = 0x072B3FF4, 0xD058819F
+local LONG, SIDE, SAVED = 0x92D62A42, 0xFE6618C2, 0xCBE62F7C
+local S1, S2 = 9, 10 -- slot 1 is the left tile, slot 2 the bottom tile
+local function id(n) return string.rep("\0", 15) .. string.char(n) end
+local ME, PA, CAR, VAN = id(1), id(2), id(3), id(13) -- the van has no boot
+local store, log, subs, sent
+local P -- both characters' guns: a, b = long guns, p = pistol; hand = what they hold
+local W
+local function fresh(t)
+  log, subs, sent = {}, 0, {}
+  if t == "first run" then store = {} elseif t ~= "keep settings" then store = { trunk = true, guns = true, clothes = true } end
+  W = { me = J, wear = { [J] = 0xE251A9C6, [L] = 0xFD375F91 }, chase = true, aware = false, mission = false, cut = false, swap = false,
+        dist = 3, car = 2, dead = false, known = {}, incar = {}, owned = { 31, 32, 33, 34, 35 }, partner = true, broken = nil, cmd = nil, extra = 0, flag = {}, bags = {}, pad = "dualsense", keys = {}, buttons = {}, mine = { 21 }, lastcar = true, item = 0, open = 0, page = 4, focus = 10, tab = 1, objects = true, tri = false, nokit = t == "no kit" }
+  DRAWN = {}
+  P = { [ME] = { a = 21, b = 22, p = 23 }, [PA] = { a = 31, b = 32, p = 33 } }
+end
+local function outfits(c)
+  local o = { { 0x9D26590D, 500, 0, 0 }, { 0xFD375F91, 501, SAVED, c == L and 0 or 1 }, { 0x9C0B9D3B, 502, SAVED, 3 },
+    { 0xE251A9C6, 503, SAVED, c == L and 2 or 0 }, { 0xFEFD631D, 504, SAVED, 1 }, { 0x1116FCCB, 0xFFFF, 0, 0 } }
+  for i = 1, W.extra do table.insert(o, { 0x5AFE0000 + i, 600 + i, SAVED, 9 + i }) end
+  return o
+end
+local function at(h, slot) local g = P[h]; local n = if slot == S1 then g.a elseif slot == S2 then g.b else nil; return if n == g.hand then nil else n end
+local function put(b, n) buffer.fill(b, 0, 0); if n then buffer.writeu8(b, 0, n) end; return n ~= nil end
+-- clothes: a collection is a list of items; 1000 and up are the mod's own, below that the game's
+local COLL, NEXT, LOADS = {}, 1000, {}
+local function items_of(o) return { o .. "a", o .. "b", o .. "c" } end
+local function other() return if W.me == J then L else J end
+-- a body is 40 items; W.flesh is what is on the ped, W.kept what the game keeps (its handle: 900)
+local function flesh(c) W.flesh = W.flesh or {}; if W.flesh[c] == nil then local l = {}; for i = 1, 40 do l[i] = "body" .. c .. "-" .. i end; W.flesh[c] = l end; return W.flesh[c] end
+local function is_flesh(item) return string.sub(item, 1, 4) == "body" end
+local function join(a, b) local l = table.clone(a); for _, x in b do table.insert(l, x) end; return l end
+function body(c) W.body = W.body or {}; if W.body[c] == nil then W.body[c] = items_of(if c == L then 501 else 503) end; return W.body[c] end
+function what_is(o) for _, x in COLL[o] or {} do if not is_flesh(x) then return tonumber(string.sub(x, 1, -2)) end end; return nil end
+function inside(c) if COLL[c] then return COLL[c] elseif c == 900 then return W.kept or {} else return items_of(c) end end
+-- loot bags: W.bags[number] = { on = who, at = "left" | "right" | "back", loot = { { item, how many } } }
+LOOT_TAG = { [0xB001] = 0x3F31C960, [0xB002] = 0xE8B60903, [0xB003] = 0xC656D24C, [0xB004] = 0x58229D71, [0xB005] = 0x341B1FCC } -- 1900, 8000, 100000, 100
+function bag_on(h, at) for n, g in W.bags or {} do if g.on == h and g.at == at then return id(n) end end; return id(0) end
+function leaks() local n = 0; for _ in COLL do n += 1 end; return n end
+function in_boot() local n = 0; for _, g in W.bags do if g.on == CAR then n += 1 end end; return n end
+function rec(b, g, item, parent, slot, kids) buffer.fill(b, 0, 0); buffer.writeu8(b, 0, g); buffer.writeu32(b, 0x10, item); buffer.writeu8(b, 0x14, parent); buffer.writeu32(b, 0x24, slot); buffer.writeu32(b, 0x38, kids) end
+WORN = {}
+function piece(k, state) local x = "0x" .. (state or "44E21C90") .. string.format("%08X", k); WORN[k] = x; return x end
+local N = {
+  ["MISC::_REQUEST_OUTFIT_COLLECTION"] = { "->i32", function() NEXT += 1; COLL[NEXT] = {}; return NEXT end },
+  ["MISC::_COPY_PED_OUTFIT_TO_COLLECTION"] = { "h,i32->b", function(h, c) assert(COLL[c]); local who = if h == ME then W.me else other(); COLL[c] = join(flesh(who), body(who)); return true end },
+  ["MISC::_COPY_APPEARANCE_OF_PED_TO_OUTFIT_COLLECTION"] = { "h,i32->b", function(h, c) assert(h == PA and COLL[c]); COLL[c] = table.clone(flesh(other())); return true end },
+  ["PERSCHAR::_GET_HANDLE_OF_PERSCHAR_OUTFIT"] = { "u32,u32->i32", function(c, o) assert(c == other()); if o == W.wear[c] then return 777 end; assert(o == 0x3DB5F65A); return if W.kept then 900 else 0xFFFF end },
+  ["MISC::_INSERT_OUTFIT_COLLECTION_ITEM"] = { "i32,u64->b", function(c, x) assert(COLL[c], "only into its own"); if type(x) == "number" then x = WORN[x]; assert(x, "a known hat or glasses") end; if W.picky == x and (W.picky_till == nil or NOW_TICK() < W.picky_till) or table.find(COLL[c], x) then return false end; table.insert(COLL[c], x); return true end },
+  ["VISE::_GET_OUTFIT_COLLECTION_ITEM"] = { "i32,i32->u64", function(c, i) return inside(c)[i + 1] or "0x0000000000000000" end },
+  ["MISC::_RELEASE_OUTFIT_COLLECTION"] = { "i32->", function(c) assert(c >= 1000 and COLL[c], "only its own collections, once"); COLL[c] = nil end },
+  ["VISE::_LOAD_OUTFIT_COLLECTION"] = { "i32->b", function(c) if W.picky and not COLL[c] then table.insert(sent, "fetch"); return true end; assert(COLL[c], "the outfit alone has no body"); table.insert(sent, "load:" .. what_is(c)); LOADS[c] = NOW_TICK() + 3; return W.refuse ~= true end },
+  ["MISC::_GET_APPEARANCE_OF_OUTFIT_COLLECTION"] = { "i32->h", function(c) return "look" .. c end },
+  ["MISC::_HAS_OUTFIT_REQUEST_LOADED"] = { "h->b", function(q) return not W.never and NOW_TICK() >= LOADS[tonumber(string.sub(q, 5))] end },
+  ["INVENTORY::_APPLY_INVENTORY_ITEM_TO_PED"] = { "h,h,b->b", function(h, q, f) assert(h == PA and f == false, "only the partner's clothes"); table.insert(sent, "on"); body(other()); local c = COLL[tonumber(string.sub(q, 5))]; assert(c, "still held while it is put on")
+    if not W.dud then W.flesh[other()], W.body[other()] = {}, {}; for _, x in c do if is_flesh(x) then if not W.eats then table.insert(W.flesh[other()], x) end else table.insert(W.body[other()], x) end end end; return true end },
+  -- on the head: 0xC1.. masks, 0xC2.. gaiters, 0xC3.. hats, 0xC4.. glasses, 0xC5 another kind of head piece
+  ["MISC::_GET_KIT_CATEGORY"] = { "u32->u32", function(k) return ({ [0xC1] = 0x7505EF42, [0xC2] = 0xBF718B3A, [0xC3] = 0x9925C067, [0xC4] = 0xD49A5421, [0xC5] = 0x119F1244 })[k // 0x1000000] or 0 end },
+  ["PED::_IS_PED_WEARING_ITEM_WITH_TAG"] = { "h,u32,u32->b", function(h) for _, x in body(if h == ME then W.me else other()) do local k = tonumber(string.sub(x, 11, 12), 16); if string.sub(x, 1, 2) == "0x" and (k == 0xC1 or k == 0xC2) and string.sub(x, 3, 10) ~= "DDDDDDDD" then return true end end; return false end },
+  ["MISC::_GET_GARMENT_CATEGORY_AND_CONFLICTS"] = { "u64,buf,buf->b", function(item, c, l) local k = item // 0x1000000; local t = if k == 0xC1 then (if item == 0xC1000009 then {} else { 0x9925C067, 0xD49A5421 }) elseif item == 0xC4000009 then { 0x9925C067 } else {}; buffer.writeu32(l, 0, #t); for i, v in t do buffer.writeu32(l, i * 4, v) end; return true end },
+  ["MISC::_REMOVE_OUTFIT_COLLECTION_ITEM"] = { "i32,u32->b", function(c, k) assert(COLL[c], "only from its own"); for i, x in COLL[c] do if string.sub(x, 11) == string.format("%08X", k) then table.remove(COLL[c], i); table.insert(sent, "off" .. string.format("%08X", k)); return true end end; error("not worn") end },
+  ["PLAYER::_GET_PLAYER_CHARACTER_HASH"] = { "i32->u32", function() return W.me end },
+  ["PAD::IS_CONTROL_PRESSED"] = { "i32,u32->b", function(_, h) return (W.actions or {})[h] == true end },
+  ["PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE"] = { "->b", function() return W.swap end },
+  ["ANIMSCENE::_IS_CUTSCENE_PLAYING"] = { "->b", function() return W.cut end },
+  ["PLAYER::GET_PLAYER_PED"] = { "i32->h", function() return ME end },
+  ["PLAYER::_GET_PARTNER_PED"] = { "->h", function() return if W.partner then PA else id(0) end },
+  ["PLAYER::GET_PLAYERS_LAST_VEHICLE"] = { "->h", function() return if W.lastcar then CAR else id(0) end },
+  ["PED::_GET_LAST_VEHICLE_PED_WAS_USING"] = { "h->h", function(h) assert(h == ME or h == PA); return if (W.used or {})[h] then CAR else id(0) end },
+  ["ENTITY::DOES_ENTITY_EXIST"] = { "h->b", function() return true end },
+  ["ENTITY::IS_ENTITY_DEAD"] = { "h->b", function() return W.dead end },
+  ["ENTITY::GET_ENTITY_COORDS"] = { "h,b->v3", function(h) return if h == PA then W.dist + (if W.walk and W.task_till and NOW_TICK() < W.task_from + 90 then W.walk * (1 - (NOW_TICK() - W.task_from) / 90) else 0) elseif h == CAR then W.car elseif h == VAN then 1 else 0, 0, 0 end },
+  ["PED::IS_PED_IN_ANY_VEHICLE"] = { "h,b,b,b->b", function(h) return W.incar[h] == true end },
+  ["WEAPON::_GET_CURRENT_PED_WEAPON_GUID"] = { "h,buf->b", function(h, b) return put(b, P[h].hand) end },
+  ["WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"] = { "h,buf,i32,b->b", function(h, b, s) return put(b, at(h, s)) end },
+  ["WEAPON::_GET_WEAPONTYPE_OF_PED_WEAPON_GUID"] = { "h,buf->u32", function(_, b) return if buffer.readu8(b, 0) % 10 == 3 then SIDE else LONG end },
+  ["WEAPON::SET_CURRENT_PED_WEAPON_BY_GUID"] = { "h,buf,b,i32,b,b,i32->", function(h, b) table.insert(sent, "draw"); P[h].hand = buffer.readu8(b, 0) end },
+  ["PERSCHAR::_GET_ACTIVE_PERSCHAR_OUTFIT_HASH"] = { "u32,b->u32", function(c) return W.wear[c] end },
+  ["PERSCHAR::_SET_ACTIVE_PERSCHAR_OUTFIT_HASH"] = { "u32,u32,b->", function(c, h, stored) assert(c ~= W.me, "only the partner's clothes may be changed"); table.insert(sent, if stored then "stored" else "now"); if not stored then W.wear[c] = h end end },
+  ["LAW::IS_LAW_INCIDENT_ACTIVE"] = { "h,i32,b->b", function() return W.chase end },
+  ["LAW::_ARE_ANY_LAW_PEDS_AWARE_OF_PED"] = { "h->b", function() return W.aware end },
+  ["LAW::_GET_RECOGNITION_BY_LAW_OF_PED_WITH_OUTFIT"] = { "h,i32,u32,b,b,b,b->u32", function(_, o, f, i, a, b, c) assert(o ~= 0xFFFF and f == 0 and not a and b and not c, "asked as the game's trunk does"); return if W.known[o] or W.known[what_is(o)] then 3 else 1 end },
+  ["ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND"] = { "h->h", function(h) return bag_on(h, "left") end },
+  ["ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND"] = { "h->h", function(h) return bag_on(h, "right") end },
+  ["ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT"] = { "h,u32->h", function(h, s) assert(s == 0x831E3BE5); return bag_on(h, "back") end },
+  ["ENTITY::_GET_CARRIABLE_ENTITY_CARRY_TYPE"] = { "h->i32", function(e) return W.bags[string.byte(e, 16)].kind or 1 end },
+  ["ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY"] = { "h,buf,buf->", function(e, i, g) buffer.writei32(i, 0, if e == CAR or e == VAN then 777 else 4242); put(g, string.byte(e, 16)) end },
+  ["INVENTORY::INVENTORY_GET_CHILDREN_IN_SLOT_COUNT"] = { "i32,buf,u32->i32", function(i, g, s) if buffer.readu8(g, 0) == 4 then assert(i == 777); return if s - 9000 <= in_boot() then 1 else 0 end; assert(i == 4242 and s == 0xE2F17C38); return #W.bags[buffer.readu8(g, 0)].loot end },
+  ["INVENTORY::_INVENTORY_GET_CHILDREN_IN_SLOT_ITEM"] = { "i32,buf,u32,i32,buf->b", function(i, g, s, n, b) if s == 0x23C538BE then assert(i == 777 and n == 0); if buffer.readu8(g, 0) == 13 then return false end; assert(buffer.readu8(g, 0) == 3); if W.noboot then return false end; rec(b, 4, 0x53511513, 3, s, in_boot()); return true end; assert(buffer.len(b) == 64); local l = W.bags[buffer.readu8(g, 0)].loot[n + 1]; buffer.writeu32(b, 0x10, l[1]); buffer.writei32(b, 0x30, l[2]); return true end },
+  -- loot: item 0xB000 + n is tagged as the n-th tag of the list
+  ["ITEMDATABASE::_ITEMDATABASE_DOES_ITEM_HAVE_TAG"] = { "u32,u32,b->b", function(i, t, z) assert(z == false); return LOOT_TAG[i] == t end },
+  ["TASK::_IS_HANDOVER_POSSIBLE"] = { "h,h->b", function(a, b) assert((a == ME and b == PA) or (a == PA and b == ME), "a handover is between you and your partner"); return not W.nogive end },
+  ["TASK::_HAS_SOCIAL_INTERACTION_OPTION"] = { "h,h,i32->b", function(a, b, m) assert(((a == ME and b == PA) or (a == PA and b == ME)) and m == 3, "only a bag handover between you and your partner"); return not W.refuses end },
+  ["TASK::_IS_LOOT_TASK_INTERRUPTIBLE"] = { "h,b->b", function(a, b) assert((a == ME or a == PA) and b == true); if a == PA then return not W.pbusy end; return not W.busyloot end },
+  ["TASK::GET_SCRIPT_TASK_STATUS"] = { "h,u32,b->i32", function(a, t, u) assert((a == ME or a == PA) and t == 0x31 and u == false); if a == ME then return W.mestate or W.state or 7 end; return W.pastate or (if W.task_till and NOW_TICK() < W.task_till then 1 else W.state or 7) end },
+  ["TASK::_TASK_VEHICLE_STORAGE_INTERACTION"] = { "h,buf->b", function(a, d) assert(a == PA, "only your partner stows, never you"); assert(buffer.len(d) == 96 and buffer.readi32(d, 4) == 3 and buffer.readstring(d, 0x10, 16) == CAR and buffer.readi32(d, 0x34) == 2 and buffer.readi32(d, 0) == 0)
+    local n = string.byte(buffer.readstring(d, 0x44, 16), 16); assert(W.bags[n].on == PA, "only their own bag"); table.insert(sent, "stow" .. n); W.door = 0.9; if not W.stiff then W.task_from, W.task_till = NOW_TICK(), NOW_TICK() + 4.6 * 30 end; return true end },
+  -- moves a bag with its loot from its owner into a free place of the boot (item 4 of inventory 777)
+  ["INVENTORY::_INVENTORY_TRANSFER_ITEM"] = { "i32,i32,buf,i32,buf,u32,buf->b", function(from, to, g, many, into, place, out)
+    local n = buffer.readu8(g, 0); assert(from == 4242 and to == 777 and many == 1 and buffer.readu8(into, 0) == 4 and place == 9001 + in_boot() and buffer.len(out) == 16); assert(W.bags[n].on == PA, "only your partner's bag"); assert(string.find(table.concat(sent, " "), "stow" .. n), "after they were asked to stow it")
+    table.insert(sent, "move" .. n); if W.task_from then W.moved_after = (NOW_TICK() - W.task_from) / 30 end; if W.refused then return false end; if W.lazy then return true end
+    local bag = W.bags[n]; W.bags[n + 20] = { on = if W.lost then "gone" else CAR, loot = bag.loot }; bag.loot = {}; bag.ghost = true; if W.lost then W.bags[n] = nil end; return true end },
+  ["TASK::GET_IS_CARRIABLE_ENTITY"] = { "h->b", function(e) assert(W.bags[string.byte(e, 16)]); return true end },
+  ["ENTITY::SET_ENTITY_AS_MISSION_ENTITY"] = { "h,b,b->", function(e, a, b) assert(a and b and W.bags[string.byte(e, 16)].ghost, "only what is left of a moved bag"); W.claimed = e end },
+  ["ENTITY::SET_ENTITY_VISIBLE"] = { "h,b->", function(e, v) assert(e == W.claimed and v == false) end },
+  ["ENTITY::_DELETE_CARRIABLE"] = { "buf->", function(b) assert(buffer.len(b) == 16); local e = buffer.readstring(b, 0, 16); assert(e == W.claimed); local n = string.byte(e, 16); assert(W.bags[n].ghost and W.bags[n].on == PA); table.insert(sent, "away" .. n); if not W.sticky then W.bags[n] = nil end end },
+  -- looking around: W.around is what is near you
+  ["ITEMSETS::CREATE_ITEMSET"] = { "b->i32", function(b) assert(b == true); W.sets = (W.sets or 0) + 1; assert(W.sets == 1, "one set at a time"); return 61 end },
+  ["ITEMSETS::IS_ITEMSET_VALID"] = { "i32->b", function(s) return s == 61 end },
+  ["ITEMSETS::DESTROY_ITEMSET"] = { "i32->", function(s) assert(s == 61 and W.sets == 1); W.sets = 0 end },
+  ["ENTITY::_GET_ENTITIES_NEAR_POINT"] = { "v3,f32,i32,i32->i32", function(...) local a = { ... }; assert(a[#a] == 2 and a[#a - 1] == 61); W.looked = (W.looked or 0) + 1; return #(W.around or {}) end },
+  ["ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET"] = { "i32,i32->i32", function(i, s) assert(s == 61 and W.around[i + 1]); return 300 + i end },
+  ["MISC::_DOES_ITEM_HAVE_VALID_BASE"] = { "i32->b", function(i) return i >= 300 end },
+  ["MISC::_GET_ENTITY_FROM_ITEM"] = { "i32->h", function(i) return W.around[i - 299] end },
+  -- the boot has W.places (4) places for bags, 9001.., and one that fits none
+  ["ITEMDATABASE::ITEMDATABASE_FILLOUT_ITEM_INFO"] = { "u32,buf,u32->b", function(i, b) buffer.writeu32(b, 4, if i == 0x0F8B3AA4 then 71 elseif i == 0x53511513 then 72 else 0); return true end },
+  ["ITEMDATABASE::_ITEMDATABASE_GET_FITS_SLOT_COUNT"] = { "u32,u32->i32", function(k) assert(k == 71); return 9 end },
+  ["ITEMDATABASE::_ITEMDATABASE_GET_FITS_SLOT_INFO"] = { "u32,i32,buf,u32->b", function(k, i, b) buffer.writeu32(b, 0, 9001 + i); return true end },
+  ["ITEMDATABASE::_ITEMDATABASE_GET_HAS_SLOT_COUNT"] = { "u32,u32->i32", function(k) assert(k == 72); return (W.places or 4) + 1 end },
+  ["ITEMDATABASE::_ITEMDATABASE_GET_HAS_SLOT_INFO"] = { "u32,i32,buf,u32->b", function(k, i, b) buffer.writeu32(b, 0, 9000 + i); return true end },
+  ["VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO"] = { "h,i32->f32", function(v, d) assert(v == CAR and d == 5); return W.door or 0 end },
+  ["TASK::_TASK_VEHICLE_DOOR_INTERACT"] = { "h,buf,i32,b->b", function(a, d, n, o) assert(a == PA and n == 5 and o == false and buffer.readi32(d, 4) == 0 and buffer.readstring(d, 0x10, 16) == CAR, "the one who stowed closes the boot"); table.insert(sent, "close"); W.door = 0; return true end },
+  ["TASK::_HANDOVER_ITEM_TO_PED"] = { "h,h,i32->", function(a, b, m) assert(m == 3 and ((a == ME and b == PA) or (a == PA and b == ME)), "only a bag handover between you and your partner"); table.insert(sent, "give"); if W.looting then W.drops = (W.drops or 0) + 1 end; if W.fumble or W.looting then return end; local from = if a == ME then ME else PA; local to = if a == ME then PA else ME; local pick = nil; for _, g in W.bags do if g.on == from and (pick == nil or pick.at == "back") then pick = g end end; assert(pick, "the one who gives has a bag"); for _, g in W.bags do if g.on == to and g.at == "left" then g.at = "back" end end; pick.on, pick.at = to, "left"; if W.newid then for n, g in W.bags do if g == pick then W.bags[n] = nil; W.bags[n + 20] = g; break end end end end },
+  ["VISE::_GAME_IMAGE_BASE"] = { "->u64", function() return "0x00007FFFF4F80000" end },
+}
+-- the inventory: top > a node for each character > their guns. A gun's id is its number, its weapon 0xA000 + number.
+local INV = 777
+local function rec_old(b, g, item, parent, slot, kids) buffer.fill(b, 0, 0); buffer.writeu8(b, 0, g); buffer.writeu32(b, 0x10, item); buffer.writeu8(b, 0x14, parent); buffer.writeu32(b, 0x24, slot); buffer.writeu32(b, 0x38, kids) end
+local function tree(g)
+  local guns = W.owned
+  if g == 200 then return { 200, 0x48C58E62, 0, 0, 3 }, { 210, 201, 202 }
+  elseif g == 210 then return { 210, 1, 200, 5, 0 }, {}
+  elseif g == 201 then return { 201, 0x4F31C2D3, 200, 0xD07C7F8D, 2 }, { 211, 221 }
+  elseif g == 202 then return { 202, 0x4F31C2D3, 200, 0xDEA71BFA, 2 }, { 212, 222 }
+  elseif g == 211 or g == 212 then return { g, 0x350BCC77, g - 10, 0x3DABBFA7, 0 }, {}
+  elseif g == 221 then return { 221, 0x7A2BBA25, 201, 0x5FF915FB, #W.mine }, W.mine
+  elseif g == 222 then return { 222, 0x7A2BBA25, 202, 0x5FF915FB, #guns }, guns end
+  return { g, 0xA000 + g, if g < 30 then 221 else 222, 0x7A78C04D, 0 }, {}
+end
+N["INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED"] = { "h->i32", function() return INV end }
+N["INVENTORY::INVENTORY_GET_GUID_FROM_ITEMID"] = { "i32,buf,u32,u32,buf->b", function(i, _, item, slot, out) assert(i == INV and item == 0x350BCC77 and slot == 0x3DABBFA7); return put(out, 211) end }
+N["INVENTORY::INVENTORY_GET_INVENTORY_ITEM"] = { "i32,buf,buf,b->b", function(_, g, out) local bag = W.bags[buffer.readu8(g, 0)]; if bag and bag.ghost then return false end; if bag then rec(out, buffer.readu8(g, 0), W.bagitem or 0x0F8B3AA4, 1, 0, 0); return true end; local r = tree(buffer.readu8(g, 0)); rec(out, unpack(r)); return true end }
+N["INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD"] = { "i32,buf,i32,buf->b", function(_, g, i, out) if buffer.readu8(g, 0) == 4 then local k = 0; for n, b in W.bags do if b.on == CAR then if k == i then rec(out, n, W.bagitem or 0x0F8B3AA4, 4, 0x334BDC73, 2); return true end; k += 1 end end; return false end; local _, kids = tree(buffer.readu8(g, 0)); if not kids[i + 1] then return false end; local r = tree(kids[i + 1]); rec(out, unpack(r)); return true end }
+N["WEAPON::_IS_WEAPON_A_LONGARM"] = { "u32->b", function(w) return w > 0xA000 and w < 0xA100 and (w - 0xA000) % 10 ~= 3 or w == 0x01B42DD9 or w == 0x218CBD7D end }
+N["WEAPON::GET_CURRENT_PED_WEAPON"] = { "h,buf,i32,b->b", function(h, b, p) local g = if p == 0 then P[h].hand else at(h, p); buffer.fill(b, 0, 0); if g then buffer.writeu32(b, 0, 0xA000 + g) end; return g ~= nil end }
+N["INVENTORY::_REMOVE_INVENTORY_GUID_FOR_MOVE"] = { "i32,buf->i32", function(i, g)
+  assert(i == INV, "only the partner's inventory may be used"); local n = buffer.readu8(g, 0); assert(n > 20 and n < 40); table.insert(sent, "take:" .. n)
+  if not W.lost then local h = if n < 30 then P[ME] else P[PA]; if not h.a then h.a = n elseif not h.b then h.b = n end end; return 5 end }
+-- an id the game doesn't find makes it act on every gun they carry, so that must never be asked
+N["INVENTORY::_REMOVE_INVENTORY_ITEMS_BY_GUID"] = { "i32,buf->i32", function(i, g)
+  assert(i == INV); local n = buffer.readu8(g, 0); assert(table.find(W.owned, n), "only a gun they own"); table.insert(sent, "stow:" .. n)
+  local h = P[PA]; if h.a == n then h.a = nil elseif h.b == n then h.b = nil else error("not carried") end; if h.hand == n then h.hand = nil end
+  if W.eaten then W.owned = { 33 } end; return 6 end }
+N["PED::GET_PED_CONFIG_FLAG"] = { "h,i32->b", function(_, f) return W.flag[f] == true end }
+N["PED::SET_PED_CONFIG_FLAG"] = { "h,i32,b->", function(h, f, v) assert(h == PA); W.flag[f] = v end }
+N["WEAPON::SET_CURRENT_PED_WEAPON"] = { "h,u32,b,i32,b,b,i32->", function(h) table.insert(sent, "away"); P[h].hand = nil end }
+local function ptr(b, o, s) buffer.writeu32(b, o + 4, tonumber(string.sub(s, 3, 10), 16)); buffer.writeu32(b, o, tonumber(string.sub(s, 11), 16)) end
+N["PED::_GET_PED_BLACKBOARD_SCRIPT_HASH"] = { "h,i32->u32", function(h, k) assert(h == ME and k == -2040681761); return W.item end }
+
+-- the wheel's script objects, laid out as in the game: table > name > handle > pool > object. Fields start 8 bytes in.
+local BASE, HEAP, FIRST, POOL = 0x7FFFF4F80000, 0x510000000, 0x520000000, 0x530000000
+local function u64(b, at, v) buffer.writeu32(b, at, v % 0x100000000); buffer.writeu32(b, at + 4, v // 0x100000000) end
+local function regions()
+  local map, heap, pool, blocks, entries = buffer.create(16), buffer.create(8), buffer.create(0x20), buffer.create(0x320), buffer.create(0x200)
+  buffer.writeu32(map, 0, 2); buffer.writeu32(map, 4, 2); u64(map, 8, FIRST); u64(heap, 0, HEAP); u64(pool, 8, POOL); buffer.writeu32(pool, 0x14, 0x20)
+  for i = 0, 1 do buffer.fill(blocks, i * 0x190, 0x80, 16) end
+  local list = { { BASE + 0x9E24948, map }, { BASE + 0xABC3C30, heap }, { HEAP + 0x1608, pool }, { FIRST, blocks }, { POOL, entries } }
+  local function object(name, block, k, index, at, fields)
+    at += W.moved or 0; if name == 0xAAE9639C then index += W.handles or 0 end
+    local o = block * 0x190
+    buffer.writeu8(blocks, o + k, 0x11); buffer.writeu32(blocks, o + 0x10 + k * 0x18, name); u64(blocks, o + 0x18 + k * 0x18, at + 0x10000)
+    local handle = buffer.create(4); buffer.writeu32(handle, 0, index * 16 + 3); table.insert(list, { at + 0x10000 + 0x4C0, handle })
+    u64(entries, index * 0x20, at); buffer.writeu8(entries, index * 0x20 + 7, 0xAB); table.insert(list, { at + 8, fields })
+  end
+  local app, root = buffer.create(0x20), buffer.create(0x1B0)
+  buffer.writeu8(app, 0x10, W.open); buffer.writei32(app, 0x14, W.page)
+  buffer.writei32(root, 0xF4, W.focus); buffer.writeu8(root, 0x100, W.tab); buffer.writeu8(root, 0x103, W.itab or 0)
+  if W.objects then object((-804434849) % 0x100000000, 1, 3, 5, 0x540000000, app); object(0xAAE9639C, 0, 7, 9, 0x550000000, root) end
+  return list
+end
+local function read_number(a, size)
+  for i, r in regions() do
+    if a >= r[1] and a + size <= r[1] + buffer.len(r[2]) then READS[i] = (READS[i] or 0) + 1; local b = buffer.create(size); buffer.copy(b, 0, r[2], a - r[1], size); return b end
+  end
+  return nil
+end
+
+-- a pretend ui_kit: keeps what was drawn in the last tick. Natives are refused while it draws, as in the game.
+local drawing = false
+NOW, READS = 0, {}
+function KIT()
+  if W.nokit then error("no kit here") end
+  local huds, ui = {}, { wide = 1920 }
+  local function put_down(kind) return function(...) table.insert(DRAWN, { kind, ... }); return true end end
+  ui.draw = { rect = put_down("rect"), round_rect = put_down("round"), icon = put_down("icon"), shape = put_down("shape"), line = put_down("line"),
+    cap_size = function(cap) return cap / 0.7 end, measure = function(text, size) return #text * size * 0.5 end }
+  function ui.width() return W.wide or 1920 end
+  function ui.hud(f) table.insert(huds, f); return {} end
+  function ui.text(text, x, y, o) table.insert(DRAWN, { "text", text, x, y, o }); return 0, 0 end
+  function ui.hints(list, right, top) for _, h in list do table.insert(DRAWN, { "hint", h[2], right, top, h[1], h.disabled == true }) end; return right - 250 end
+  function ui.tick(dt) DRAWN = {}; drawing = true; for _, f in huds do f(dt) end; drawing = false end
+  return ui
+end
+local tick
+local ticks = 0
+function NOW_TICK() return ticks end
+vise = {
+  input = { pad_is_down = function(b) return b == "TRIANGLE" and W.tri or W.buttons[b] == true end, is_down = function(k) return W.keys[k] == true end,
+    pad_axis = function() return 0 end, pad_type = function() return W.pad end, pad_backend = function() return "sdl3" end },
+  joaat = function(s) return s end,
+  log = function(s) assert(#s <= 256); table.insert(log, s) end, on_tick = function(f) tick = f end, on_unload = function(f) UNLOAD = f end,
+  perf = { stats = function() return { scripts = { { name = "other", avg_ms = 1, max_ms = 25 }, { name = "quick", avg_ms = 2, max_ms = 3 } } } end },
+  time = { clock = function() return NOW end },
+  subtitle = { show = function(text) subs += 1; SHOWN = text; return 1 end },
+  story = { is_mission_active = function() return W.mission end },
+  storage = { get = function(k) return store[k] end, set = function(k, v) store[k] = v; return true end, remove = function(k) local h = store[k] ~= nil; store[k] = nil; return h end },
+  menu = { sync = function(j) assert(#j < 16384, "menu too big: " .. #j); MENU = j; return true end, poll_cmd = function() local c = W.cmd; W.cmd = nil; return c end },
+  native = { available = function() return true end, handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= id(0) end,
+    call = function(n, sig, ...)
+      assert(not drawing, "natives do not work while drawing")
+      local e = N[n]; assert(e, "unknown native " .. n); assert(e[1] == sig, "wrong signature for " .. n)
+      local want = 0; for _ in string.gmatch(string.split(sig, "->")[1], "[^,]+") do want += 1 end
+      assert(select("#", ...) == want, "wrong argument count for " .. n)
+      if W.broken == n then error("boom") end
+      if W.slow == n then NOW += 0.01 end
+      return e[2](...) end },
+  memory = { read = function(a, size)
+    if type(a) == "number" then return read_number(a, size) end
+    local b = buffer.create(size)
+    if a == "0x00007FFFFC82BA10" then ptr(b, 0, "0x0000000200000000"); buffer.writeu16(b, 8, 2); return b end
+    for i, c in { J, L } do
+      if a == string.format("0x00000002%08X", (i - 1) * 0x948) then buffer.writeu32(b, 0, c); ptr(b, 16, "0x0000000" .. (2 + i) .. "00000000"); buffer.writeu16(b, 24, #outfits(c)); return b end
+      if a == "0x0000000" .. (2 + i) .. "00000000" then for k, o in outfits(c) do for q = 1, 4 do buffer.writeu32(b, (k - 1) * 16 + (q - 1) * 4, o[q]) end end; return b end
+    end
+    return nil end },
+}
+local function start(t) fresh(t); MOD(BRIDGE) end
+local up = 0
+local function run(s) for _ = 1, math.ceil(s * 30) do ticks += 1; tick(1 / 30); up = if W.nones and W.open == 1 then up + 1 else 0; if up > 0 and up % 15 == 0 then P[ME].a, P[ME].b = nil, nil end end end
+local function has(t) for _, l in log do if string.find(l, t, 1, true) then return true end end; return false end
+local function check(ok, what) if not ok then print(table.concat(log, "\n")); error("FAILED: " .. what) end; print("ok  " .. what) end
+
+-- drawing is left to the game: whatever you hold, the mod never makes the partner draw, put away or keep a gun
+local function hands_off() return #sent == 0 and next(W.flag) == nil end
+for _, theirs in { 0, 31, 32, 33 } do
+  start(); P[PA].hand = if theirs > 0 then theirs else nil
+  for _, mine in { 21, 22, 23, 0, 22, 0 } do P[ME].hand = if mine > 0 then mine else nil; run(3) end
+  check(hands_off() and (P[PA].hand or 0) == theirs, "you draw, switch and put away, they hold " .. theirs .. ": the game decides, the mod does nothing")
+end
+start(); P[ME].hand = 21; run(3); P[PA].hand = 32; run(15); check(hands_off() and P[PA].hand == 32, "the game makes them draw the other gun: left alone")
+start(); P[ME].hand = 22; run(3); check(hands_off() and not string.find(MENU, "Match my long gun", 1, true), "the old switch is gone, also for someone who had it on")
+
+-- clothes: Lucia wears FD375F91 (501); her saved outfits in menu order: 501, 504, 503, 502. Jason (you) starts in 503.
+local function wears(c) return tonumber(string.sub(body(c)[1], 1, -2)) end
+local function you(o) W.body[W.me] = items_of(o) end
+local function dress(known, set) start(); W.known = known; for k, v in set or {} do W[k] = v end; body(J); body(L); run(3); you(777); run(if W.dud then 20 else 8) end
+local function untouched() for _, x in sent do if x == "on" then return false end end; return wears(L) == 501 end
+dress({ [501] = true }); check(wears(L) == 504 and W.wear[L] == 0xFEFD631D, "you change at your car, police know her clothes: she wears the next outfit")
+check(table.concat(sent, " ") == "load:504 stored on now", "loaded first, then the stored number, the clothes, the active number, once"); check(#W.flesh[L] == 40 and has("body has 40 items"), "and she still has her body"); check(has("3 seconds later Lucia wears 43 items") and has("0 of the body lost") and leaks() == 0, "the log says what she wears after, nothing is left behind")
+dress({ [501] = true, [504] = true }); check(wears(L) == 503, "skips outfits the police know")
+dress({}); check(untouched(), "police don't know her clothes: no change")
+dress({ [501] = true, [777] = true }); check(untouched() and has("your partner stays as they are"), "police know your new clothes: she stays as she is")
+dress({ [501] = true, [502] = true, [503] = true, [504] = true }); check(untouched() and subs == 1, "all known: no change, one message")
+dress({ [501] = true }, { car = 60 }); check(untouched(), "changing at home, away from the car, does nothing")
+dress({ [501] = true }, { car = 60, incar = { [ME] = true } }); check(wears(L) == 504, "changing from the driver's seat works")
+dress({ [501] = true }, { lastcar = false, open = 1, page = 5 }); check(wears(L) == 504, "no last vehicle after a load, but the trunk wheel was open: works")
+start(); W.known = { [501] = true }; body(J); body(L); run(3); W.cut = true; run(1); you(777); run(3); check(untouched(), "during a cutscene nothing happens"); W.cut = false; run(8); check(wears(L) == 504, "but a change made while the trunk raised that flag still counts")
+start(); W.known = { [501] = true }; body(J); body(L); run(3); W.body[J] = { "503a", "503b", "hat" }; run(6); check(untouched(), "a hat or mask is not an outfit")
+start(); W.known = { [501] = true, [504] = true }; body(J); body(L); W.body[L], W.wear[L] = items_of(503), 0xE251A9C6; W.known[503] = true; run(3); you(777); run(8); check(wears(L) == 502, "starts after the outfit she wears")
+start(); W.known = { [502] = true }; body(J); body(L); W.body[L], W.wear[L] = items_of(502), 0x9C0B9D3B; run(3); you(777); run(8); check(wears(L) == 501, "and goes round to the first")
+dress({ [501] = true }, { aware = true }); check(untouched(), "waits while police can see her"); W.aware = false; run(5); check(wears(L) == 504, "changes once they can't")
+dress({ [501] = true }, { aware = true }); run(70); W.aware = false; run(5); check(untouched(), "gives up after a minute")
+dress({ [501] = true }, { incar = { [PA] = true } }); check(untouched(), "she sits in a vehicle: waits"); W.incar = {}; run(5); check(wears(L) == 504, "and changes once she is out")
+start(); W.known = { [501] = true, [503] = true }; body(J); body(L); run(3); W.me = L; run(6); check(#sent == 0, "swapping character is not a clothes change")
+dress({ [501] = true }, { mission = true }); check(untouched(), "nothing in a mission")
+dress({ [501] = true }, { never = true }); run(4); check(untouched() and has("did not load in 5 seconds") and subs == 1 and leaks() == 0, "an outfit that never loads: given up after 5 seconds, one message")
+dress({ [501] = true }, { refuse = true }); check(untouched() and subs == 1, "the game refuses to load it: one message")
+dress({ [501] = true }, { dud = true }); check(has("clothes turned off") and subs == 1, "three outfits accepted but nothing changed: turned off, one message"); sent = {}; you(888); run(8); check(#sent == 0, "and not tried again")
+dress({ [501] = true }, { flesh = { [L] = {} } }); check(untouched() and #sent == 0 and has("their body could not be read") and leaks() == 0, "her body can't be read: nothing is put on")
+local kept = {}; for i = 1, 40 do kept[i] = "bodykept-" .. i end
+dress({ [501] = true }, { flesh = { [L] = {} }, kept = kept }); check(wears(L) == 504 and #W.flesh[L] == 40 and W.flesh[L][1] == "bodykept-1", "no body on her, but the game keeps one: she gets it back with the clothes")
+dress({ [501] = true }, { picky = "504b" }); check(untouched() and subs == 0 and leaks() == 0, "clothes that are not loaded: nothing is put on, no message yet"); run(20); check(untouched() and has("1 items are not loaded") and subs == 1 and leaks() == 0, "still not there after 20 seconds: it says so and stops"); local n = #sent; run(30); check(#sent == n and n < 25, "and does not go on")
+dress({ [501] = true }, { picky = "504b", picky_till = NOW_TICK() + 8 * 30 }); run(8); check(wears(L) == 504 and subs == 0 and leaks() == 0 and #W.flesh[L] == 40, "loaded a few seconds later: put on then, no message")
+local real_items = items_of; items_of = function(o) return real_items(if o == 504 then 501 else o) end
+dress({ [501] = true }, {}); run(6); check(not has("clothes turned off") and has("already wears, on to the next") and wears(L) ~= 501 and wears(L) ~= 504 and subs == 0 and leaks() == 0, "the next outfit is the same clothes: goes on to the one after it, no error")
+items_of = real_items
+dress({ [501] = true }, { eats = true }); check(has("the body did not stay on") and string.find(SHOWN, "load your last save", 1, true) ~= nil, "the body is lost all the same: turned off, and told to load the save"); sent = {}; you(888); run(8); check(#sent == 0, "and not tried again")
+start(); W.known = { [501] = true }; body(J); body(L); run(3); W.never = true; you(777); run(3); check(leaks() == 1, "while loading it holds one"); UNLOAD("reload"); check(leaks() == 0, "a reload of the mod lets it go")
+start(); W.known = { [501] = true }; body(J); body(L); run(3); W.never = true; you(777); run(3); W.swap = true; run(1); check(leaks() == 0, "so does a character swap"); W.swap = false
+start(); W.extra = 200; W.known = { [501] = true, [502] = true, [503] = true, [504] = true }; body(J); body(L); run(3); you(777); run(8); check(W.wear[L] == 0x5AFE0001, "finds outfits added by More Saved Outfits, with 200 of them")
+start(); check(string.find(MENU, "Change partner's outfit now", 1, true) ~= nil and not string.find(MENU, "Saved outfit 1", 1, true), "the menu has the button, and no outfit lists any more")
+
+-- the trunk wheel. Tiles: focus 6 = left = slot 1, focus 4 = bottom = slot 2.
+local HIND, VERRO, EMPTY = 0x01B42DD9, 0x218CBD7D, 0xB46B86D2
+local function wheel(focus, item, page) W.open, W.page, W.focus, W.item = 1, page or 5, focus, item; run(0.4) end
+local function shut() W.open, W.page, W.focus, W.item = 0, 0, 10, 0; run(0.4) end
+local function tap() W.tri = true; tick(1 / 30); W.tri = false; run(0.4) end
+local function live(text) for _, d in DRAWN do if d[1] == "hint" and not d[6] and (text == nil or string.find(d[2], text, 1, true)) then return d end end; return nil end
+local function drawn(kind, text) for _, d in DRAWN do if d[1] == kind and (text == nil or string.find(string.upper(tostring(d[2])), text, 1, true)) then return d end end; return nil end
+local function chose(who, one, two) return store["slot1_" .. who] == one and store["slot2_" .. who] == two end
+
+for _, c in { { J, "Jason", "Lucia" }, { L, "Lucia", "Jason" } } do
+  local who, other = c[2], c[3]
+  start(); W.me = c[1]; run(1); wheel(6, HIND); tap(); check(chose(who, "01B42DD9", nil), who .. ": Triangle on the left tile sets slot 1")
+  wheel(4, VERRO); tap(); check(chose(who, "01B42DD9", "218CBD7D"), who .. ": Triangle on the bottom tile sets slot 2 and leaves slot 1")
+  check(chose(other, nil, nil), who .. ": the other character's guns are not touched")
+  wheel(6, 0xA015); tap(); check(chose(who, "0000A015", "218CBD7D"), who .. ": another gun replaces that slot's choice")
+  wheel(6, VERRO); tap(); check(chose(who, "218CBD7D", nil), who .. ": the other slot's choice moves here and leaves that slot empty")
+  tap(); check(chose(who, nil, nil), who .. ": Triangle on the choice clears it")
+end
+start(); run(1); wheel(6, HIND); W.tri = true; tick(1 / 30); W.tri = false; run(3); check(chose("Jason", "01B42DD9", nil), "one press counts once")
+start(); run(1); wheel(6, HIND); W.focus, W.item, W.tri = 4, VERRO, true; tick(1 / 30); W.tri = false; W.focus, W.item = 6, HIND; tick(1 / 30); check(chose("Jason", nil, "218CBD7D"), "a press uses what is highlighted now, not a moment ago")
+for _, c in { { "empty slot", 6, EMPTY }, { "nothing highlighted", 6, 0 }, { "pistol", 0, 0xA017 }, { "a long gun in another tile", 2, HIND } } do
+  start(); run(1); wheel(c[2], c[3]); tap(); check(chose("Jason", nil, nil) and not live(), "Triangle does nothing: " .. c[1]) end
+for _, incar in { false, true } do
+  start(); W.incar[ME] = incar; run(1); wheel(6, HIND, 4); tap(); check(chose("Jason", nil, nil) and #DRAWN == 0, "normal wheel" .. (if incar then " in a car" else "") .. ": Triangle changes nothing and nothing is drawn") end
+start(); run(1); wheel(6, HIND); shut(); W.item = HIND; tap(); check(chose("Jason", nil, nil) and #DRAWN == 0, "wheel closed, its last gun still set: nothing")
+start(); W.objects = false; run(1); wheel(6, HIND); tap(); check(chose("Jason", nil, nil) and #DRAWN == 0, "wheel data not found: nothing")
+start(); run(1); W.swap = true; wheel(6, HIND); tap(); check(chose("Jason", nil, nil), "nothing during a character swap")
+start(); W.cut = true; run(1); wheel(6, HIND); tap(); check(chose("Jason", "01B42DD9", nil), "a cutscene flag at the trunk does not block the button")
+start("first run"); run(1); wheel(6, HIND); tap(); check(chose("Jason", nil, nil) and #DRAWN == 0, "the trunk switch off: no button, nothing drawn")
+start(); store.pick1_Lucia, store.pick2_Lucia, store.long_Lucia = "0000A022", "0000A020", "0000A022 0000A020"; W.me = L; run(1); wheel(6, HIND); check(drawn("hint", "SET AS PREFERRED") ~= nil and not live("QUICK EQUIP"), "choices saved by 0.4 are ignored")
+
+-- reading the wheel's data must not make the game stutter: milliseconds a read, measured in the game
+local COST = { [3] = 10, [4] = 2.4, [5] = 0.9 } -- pool, names, entries. A handle is 1.5, an object 0.12
+local function cost(s) READS = {}; run(s); local ms = 0; for i, n in READS do ms += n * (COST[i] or (if i < 3 then 0.05 elseif i % 2 == 0 then 1.5 else 0.12)) end; return ms / s end
+start(); run(3); local idle = cost(20); check(idle < 8, string.format("wheel closed: %.1f ms of reading a second", idle))
+local worst = 0; for _ = 1, 30 * 30 do worst = math.max(worst, cost(1 / 30) / 30) end; check(worst < 3, string.format("wheel closed: never more than %.1f ms at once", worst))
+W.open, W.page, W.focus, W.item = 1, 5, 6, HIND; worst = 0; for _ = 1, 30 do worst = math.max(worst, cost(1 / 30) / 30) end; check(worst < 8, string.format("opening the wheel: never more than %.1f ms at once", worst))
+local busy = cost(4); check(busy < 40, string.format("wheel open: %.1f ms of reading a second", busy))
+start(); W.objects = false; run(3); idle = cost(20); check(idle < 8, string.format("wheel not there yet: %.1f ms of reading a second", idle))
+W.objects = true; W.open, W.page, W.focus, W.item = 1, 5, 6, HIND; run(1); tap(); check(chose("Jason", "01B42DD9", nil), "and it is found once it is there")
+shut(); run(1); W.moved = 0x1000000; wheel(4, VERRO); tap(); check(chose("Jason", "01B42DD9", "218CBD7D"), "found again when the game moved it")
+shut(); run(1); W.handles = 4; wheel(6, 0xA015); tap(); check(chose("Jason", "0000A015", "218CBD7D"), "and when the wheel was made anew"); 
+
+-- what is drawn
+local function stars() local on = ""; for _, x in DRAWN do if x[1] == "icon" and x[2] == "star" then on ..= if x[3] < (W.wide or 1920) / 2 - 200 then "L" else "B" end end; return on end
+local function star() return if #stars() == 1 then drawn("icon", "STAR") else nil end
+start(); run(1); wheel(2, 0x5595784F); check(not star() and drawn("hint", "SET AS PREFERRED") and drawn("hint", "QUICK EQUIP") and not live(), "no choices: no star, both buttons are grey")
+wheel(6, HIND); check(live("SET AS PREFERRED") and not live("QUICK EQUIP") and not drawn("text", "PREFERRED FOR") and not star(), "a long gun highlighted: the hint offers to set it, no star")
+tap(); check(live("CLEAR PREFERRED") and live("QUICK EQUIP") and drawn("text", "PREFERRED FOR SLOT 1"), "after the press: middle text and hint change")
+local left = star(); check(left and left[3] > 574 and left[3] + 18 < 612 and left[4] > 466 and left[4] + 18 < 500, "and a star in the corner of the left tile")
+check(not drawn("text", "KOZLOV HIND") and not drawn("text", "NO PREFERRED"), "no bar with a name any more")
+wheel(4, HIND); check(drawn("hint", "SET AS PREFERRED") and not drawn("text", "PREFERRED FOR") and stars() == "L", "slot 1's gun highlighted in slot 2: it can be set here, the only star is on the left tile")
+wheel(4, VERRO); tap(); local bottom; for _, x in DRAWN do if x[1] == "icon" and x[3] > 800 then bottom = x end end
+check(drawn("text", "PREFERRED FOR SLOT 2") and stars() == "LB" and bottom[3] > 865 and bottom[3] + 18 < 903 and bottom[4] > 738 and bottom[4] + 18 < 772, "slot 2 says slot 2, both tiles have their star")
+wheel(2, 0x5595784F); check(stars() == "LB", "highlighting another part of the wheel: both stars stay")
+wheel(6, 0xA015); check(stars() == "B", "another gun in the left tile: its star goes"); wheel(2, 0x5595784F); check(stars() == "B", "and stays away when you move on"); wheel(6, HIND); check(stars() == "LB", "scrolled back: it returns")
+wheel(6, EMPTY); check(stars() == "B" and not live("SET AS") and not live("CLEAR") and live("QUICK EQUIP"), "an empty slot highlighted: no star there, only quick equip is lit")
+local set, equip = drawn("hint", "SET AS"), drawn("hint", "QUICK EQUIP"); check(set[4] == 1029 and equip[4] == 1029 and equip[3] == 1035 and set[3] == 785, "both buttons are in the game's bottom row, left of its own, side by side")
+wheel(6, HIND); wheel(4, EMPTY); wheel(6, HIND); W.wide = 2560; run(0.4); check(drawn("hint", "QUICK EQUIP")[3] == 1675, "the row follows the right edge of a wider screen"); check(star()[3] == left[3] + 320, "the star follows the middle of a wider screen"); W.wide = nil
+W.tab = 0; run(0.4); check(#DRAWN == 0, "nothing on the items tab"); W.tab = 1
+shut(); check(#DRAWN == 0, "nothing drawn once the wheel is closed")
+start(); W.mine = { 21, 22, 24 }; P[ME].a, P[ME].b = 21, 22; store.slot1_Jason, store.slot2_Jason = "0000A015", "0000A016"; run(4); wheel(2, 0x5595784F); check(stars() == "LB", "opened while you carry both: both stars at once, nothing needs to be highlighted")
+P[ME].a, P[ME].b = nil, nil; run(1); check(stars() == "", "both stowed: no stars"); shut(); P[ME].a = 24; run(4); wheel(2, 0x5595784F); check(stars() == "", "carrying another gun: no star")
+shut(); P[ME].a, P[ME].b = 22, 21; run(4); wheel(2, 0x5595784F); check(stars() == "LB", "on the body the other way round, in the right tiles: both stars, without hovering")
+shut(); run(1); wheel(2, 0x5595784F); check(stars() == "LB", "closed and opened again: the same")
+shut(); store.slot1_Jason, store.slot2_Jason = "0000A016", "0000A015"; P[ME].a, P[ME].b = nil, nil; run(6); W.open, W.page = 1, 4; run(0.5); shut(); P[ME].a, P[ME].b = 21, 22; run(2); wheel(2, 0x5595784F); check(stars() == "LB", "a pair against the list's order, with the plugin: both stars, without hovering")
+shut(); store.slot1_Jason, store.slot2_Jason = "0000A015", "0000A016"; run(1); wheel(2, 0x5595784F); check(stars() == "", "choices swapped, guns still in the old tiles: no stars, neither is right")
+wheel(6, 0xA015); wheel(4, 0xA016); check(stars() == "LB", "put right by hand: both"); shut(); run(1); wheel(2, 0x5595784F); check(stars() == "LB", "and still after closing")
+wheel(4, EMPTY); W.focus, W.item = 6, 0xA016; run(0.4); W.focus = 4; tick(1 / 30); check(stars() == "", "moving to a tile while the game still notes the last one's gun: no false star")
+start("no kit"); run(1); wheel(6, HIND); tap(); check(chose("Jason", "01B42DD9", nil) and subs == 1, "without the kit the button still works and says so")
+
+-- the button's picture
+-- Which way the game turns a tilted piece is not known: the first triangle came out wrong in game. So nothing may depend on it:
+-- half a turn is the same both ways, and so is a square on its corner.
+local function pointing_up() local n = 0; for _, d in DRAWN do if d[1] == "shape" and d[2] == "tri_down" and d[8] == 180 then n += 1 end end; return n == 2 end
+local function safe_turns()
+  for _, d in DRAWN do
+    if d[1] == "line" and d[2] ~= d[4] and d[3] ~= d[5] then return false end
+    if d[1] == "shape" and not (d[8] == nil or d[8] == 0 or d[8] == 180) then return false end
+    if d[1] == "rect" and d[7] and not (d[7] == 45 and d[4] == d[5]) then return false end
+  end
+  return true
+end
+local function button(o) start(); for k, v in o do W[k] = v end; run(1); wheel(6, HIND); run(0.3); local h = drawn("hint", "SET AS PREFERRED"); return h and h[5], h and h[5] == "triangle" and pointing_up() end
+local function triangle() local h = drawn("hint", "PREFERRED"); return h ~= nil and h[5] == "triangle" end
+for _, pad in { "dualsense", "dualshock", "generic" } do local name, up = button({ pad = pad }); check(name ~= "btn_y" and up, pad .. ": a triangle that points up"); check(safe_turns(), pad .. ": nothing depends on which way the game turns it") end
+for _, pad in { "xbox", "nintendo" } do local name, lines = button({ pad = pad }); check(name == "btn_y" and not lines, pad .. ": the game's Y") end
+local function keycap() for _, d in DRAWN do if d[1] == "text" and d[2] == "F" then return true end end; return false end
+local name, lines = button({ pad = "none" }); check(name ~= "btn_y" and not lines and keycap(), "no controller: the F key"); check(safe_turns() and drawn("shape", "CHEVRON_LEFT") ~= nil, "and the left arrow points left, whichever way the game turns things")
+button({}); W.keys.W = true; run(0.3); W.keys.W = nil; run(0.5); check(keycap() and not triangle(), "controller plugged in but keys used: the F key")
+W.buttons.DPAD_LEFT = true; run(0.3); W.buttons.DPAD_LEFT = nil; run(0.3); check(triangle() and pointing_up() and not keycap() and drawn("hint", "QUICK EQUIP")[5] == "ps_left", "back to the controller: the triangle again")
+button({ pad = "xbox" }); W.keys.W = true; W.buttons.DPAD_LEFT = true; run(0.5); check(keycap(), "a key that also presses a controller button is a key")
+start(); W.pad = "none"; run(1); wheel(6, HIND); W.keys.F = true; tick(1 / 30); W.keys.F = nil; run(0.4); check(chose("Jason", "01B42DD9", nil), "F sets it too")
+local function arrow() local n = 0; for _, d in DRAWN do if d[1] == "round" then n += 1 end end; return n == 4 end
+check(arrow(), "two key pictures: F and the left arrow")
+
+-- D-pad left, quick equip: your own preferred guns come out of the trunk
+local function quick() W.buttons.DPAD_LEFT = true; tick(1 / 30); W.buttons.DPAD_LEFT = nil; run(0.4) end
+local function equip() quick(); shut(); run(1) end
+local function mine(one, two) start(); W.mine = { 21, 22, 24 }; P[ME].a, P[ME].b = nil, nil; P[PA].a, P[PA].b = nil, nil; store.slot1_Jason, store.slot2_Jason = one, two; run(4) end
+mine("0000A015", "0000A016"); W.nones = true; wheel(6, 0); quick(); run(3); check(#sent == 0, "the wheel is open: the game would put the guns back, so nothing yet")
+shut(); run(3); check(P[ME].a == 21 and P[ME].b == 22 and #sent == 2, "one press: both your preferred guns come out when you close it, once, and stay")
+check(chose("Jason", "0000A015", "0000A016"), "and it changes no choice")
+mine("0000A015", "0000A016"); store.slot1_Lucia, store.slot2_Lucia = "0000A022", "0000A020"; wheel(6, 0); quick(); shut(); run(5); check(P[PA].a == 34 and P[PA].b == 32, "your partner then takes theirs; no gun needs to be highlighted")
+mine("0000A015", "0000A016"); P[ME].a = 24; run(4); sent = {}; wheel(6, 0); equip(); check(P[ME].a == 24 and P[ME].b == 22 and sent[1] == "take:22", "a slot in use is left alone, the empty one is filled")
+mine("0000A015", "0000A016"); P[ME].a, P[ME].b = 21, 22; run(4); sent = {}; wheel(6, 0); check(drawn("hint", "EQUIPPED") and not live("EQUIP"), "already carrying them: the button says so and is grey"); equip(); check(#sent == 0, "and does nothing")
+mine("0000A015", "0000A016"); wheel(6, 0); check(live("QUICK EQUIP"), "guns to take: the button is lit"); quick(); check(drawn("hint", "EQUIPS WHEN YOU CLOSE") and not live("QUICK"), "after the press the button says when")
+quick(); quick(); shut(); run(1); check(#sent == 2, "pressing again meanwhile doesn't ask twice"); wheel(6, 0); check(drawn("hint", "EQUIPPED") ~= nil, "opened again: they are on you"); shut(); run(1); check(#sent == 2, "closing it again asks for nothing")
+mine("0000A015", "0000A016"); wheel(6, 0); quick(); W.swap = true; shut(); run(1); W.swap = false; run(2); check(#sent == 0, "swapped character meanwhile: forgotten")
+mine("0000A015", "0000A016"); wheel(6, 0); quick(); W.page = 4; run(1); check(#sent == 0, "another page of the wheel: still waits"); shut(); run(1); check(#sent == 2, "and comes when it closes")
+mine("0000A01A", nil); wheel(6, 0); equip(); check(#sent == 0 and subs == 1, "a gun you don't own: a message")
+mine(nil, nil); wheel(6, HIND); check(not live("QUICK EQUIP"), "no choices: quick equip is grey"); equip(); check(#sent == 0 and chose("Jason", nil, nil), "no choices: it does nothing")
+mine("0000A015", nil); wheel(6, HIND); W.tri = true; run(2); W.tri = false; run(0.4); shut(); run(1); check(#sent == 0 and chose("Jason", "01B42DD9", nil), "holding Triangle takes nothing any more, it only sets the gun")
+mine("0000A015", "0000A016"); wheel(6, HIND); W.buttons.DPAD_LEFT = true; run(4); W.buttons.DPAD_LEFT = nil; shut(); run(1); check(#sent == 2, "D-pad left held down still counts once")
+mine("0000A015", "0000A016"); W.pad = "none"; wheel(6, HIND); W.keys.LEFT = true; tick(1 / 30); W.keys.LEFT = nil; run(0.4); shut(); run(1); check(#sent == 2, "the left arrow key does it too")
+mine("0000A015", nil); W.actions = { INPUT_HUD_QUICK_SELECT_TRAY_LEFT = true }; wheel(6, HIND); quick(); check(has("the game also sees INPUT_HUD_QUICK_SELECT_TRAY_LEFT"), "the log says what the game does with that press")
+mine("0000A015", nil); W.tri, W.buttons.DPAD_LEFT = true, true; run(0.3); wheel(6, HIND); run(1); W.tri, W.buttons.DPAD_LEFT = false, nil; run(0.4); shut(); run(1); check(#sent == 0 and chose("Jason", "0000A015", nil), "a press from before the wheel opened does not count")
+mine("0000A015", nil); wheel(6, HIND, 4); equip(); check(#sent == 0, "nothing in the normal wheel")
+
+-- The wheel's tiles, by the game's rule: when a wheel opens, tiles of guns that are gone are cleared, then new guns go in the first
+-- free tile in the order of the gun list. Left before bottom, or with the plugin bottom before left while "bottom_first" is set.
+local tiles, was = {}, 0
+local function play(s) for _ = 1, math.ceil(s * 30) do tick(1 / 30)
+  if W.open == 1 and was == 0 then local a, b = P[ME].a, P[ME].b; local x, y = 1, 2; if store.bottom_first then x, y = 2, 1 end
+    for t = 1, 2 do if tiles[t] ~= a and tiles[t] ~= b then tiles[t] = nil end end
+    for _, g in W.mine do if (g == a or g == b) and tiles[1] ~= g and tiles[2] ~= g then if tiles[x] == nil then tiles[x] = g else tiles[y] = g end end end end
+  was = W.open end end
+local function look() W.open, W.page, W.focus = 1, 5, 0; play(0.4); W.open = 0; play(0.4) end
+local function tile_test(one, two, wait) mine(one, two); tiles, was = {}, 1; wheel(6, 0); quick(); W.open = 0; play(wait or 3); look() end
+tile_test("0000A015", "0000A016"); check(tiles[1] == 21 and tiles[2] == 22 and store.bottom_first == nil, "choices in the order of the gun list: each in its own tile, the plugin is not asked for")
+tile_test("0000A016", "0000A015"); check(tiles[1] == 22 and tiles[2] == 21 and #sent == 2, "choices against the order of the gun list: each in its own tile")
+tile_test("0000A016", "0000A015", 0.7); check(tiles[1] == 22 and tiles[2] == 21, "also when the wheel is opened again at once")
+play(8); tiles = {}; look(); check(store.bottom_first == true and tiles[1] == 22 and tiles[2] == 21, "and when the game builds the tiles again, as after a load")
+P[ME].a, P[ME].b = 24, nil; play(1); check(store.bottom_first == false, "other guns on you: the game's own order again")
+P[ME].a, P[ME].b = 21, 22; play(1); check(store.bottom_first == true, "the two you chose, taken by hand: asked for again"); W.me = L; play(1); check(store.bottom_first == false, "playing the other character: not asked for")
+W.me = J; play(1); check(store.bottom_first == true, "and back"); store.slot1_Jason, store.slot2_Jason = "0000A015", "0000A016"; play(1); check(store.bottom_first == false, "choices swapped: not needed any more")
+
+-- trunk: a, b = long guns on the body, slot 1 and 2. Everything she owns is 31, 32 (long), 33 (pistol), 34, 35 (long).
+local function trunk(o) start(); store.slot1_Lucia, store.slot2_Lucia = "0000A022", "0000A020"; P[PA].a, P[PA].b = nil, nil; P[ME].a, P[ME].b = nil, nil; for k, v in o or {} do W[k] = v end; run(4) end
+local function none(o) trunk(o); store.slot1_Lucia, store.slot2_Lucia = nil, nil end
+trunk(); P[ME].a = 21; run(4); check(#sent == 1 and sent[1] == "take:34" and has("Lucia took out 1"), "you take one into slot 1: she takes her slot 1 choice")
+trunk(); P[ME].b = 22; run(4); check(#sent == 1 and sent[1] == "take:32", "you take one into slot 2: she takes her slot 2 choice")
+trunk(); P[ME].a, P[ME].b = 21, 22; run(4); check(#sent == 2 and sent[1] == "take:34" and sent[2] == "take:32", "you take two: she takes both choices")
+trunk(); P[PA].a, P[PA].b = 32, 34; run(1); P[ME].a, P[ME].b = 21, 22; run(3); check(#sent == 0, "she carries them the other way round: nothing taken")
+trunk(); P[ME].a = 21; run(0.6); P[ME].b = 22; run(4); check(#sent == 2 and sent[1] == "take:34" and sent[2] == "take:32", "taking two one after the other still asks once")
+trunk(); P[PA].a = 31; run(1); P[ME].a = 21; run(4); check(#sent == 1 and sent[1] == "take:34", "she carries another gun: she still takes her choice")
+trunk(); P[PA].a, P[PA].b = 31, 35; run(1); P[ME].a = 21; run(4); check(#sent == 0 and subs == 0, "she has no room: nothing happens")
+trunk({ owned = { 31, 33 } }); store.last1_Lucia = "0000A01F"; P[ME].a = 21; run(4); check(#sent == 1 and sent[1] == "take:31", "a choice she no longer has is skipped for the gun carried last")
+none(); P[PA].a, P[PA].b = 35, 31; run(1); P[PA].b = nil; run(1); P[PA].a = nil; run(1); P[ME].a, P[ME].b = 21, 22; run(4); check(#sent == 2 and sent[1] == "take:35" and sent[2] == "take:31", "no choices: the guns she carried last, by slot")
+none(); store.last2_Lucia = "0000A01F"; P[ME].a = 21; run(4); check(#sent == 0, "a gun carried last in slot 2 is not used for slot 1")
+none(); P[ME].a = 21; run(4); check(#sent == 0 and subs == 1 and SHOWN == "Choose Lucia's guns: play as Lucia and press Triangle in the trunk", "nothing chosen: she takes nothing, you are told how to choose")
+start(); P[PA].a, P[PA].b = nil, nil; run(4); P[ME].hand = 21; run(3); P[ME].hand = nil; run(5); P[ME].hand = 22; run(3); check(not has("you took out"), "drawing guns you already carry is not taking one out")
+trunk({ mission = true }); P[ME].a = 21; run(4); check(#sent == 0, "trunk: nothing during a mission")
+trunk({ dist = 40 }); P[ME].a = 21; run(4); check(#sent == 0, "trunk: nothing when she is far away"); W.dist = 3; run(4); check(#sent == 1, "but she takes it when she catches up")
+trunk({ lost = true }); P[ME].a = 21; run(12); check(#sent == 1 and subs == 1 and has("no more long guns"), "accepted but nothing came: asked once, one message")
+
+-- you stow one gun: they stow the one of the same slot
+local function stow(o) start(); for k, v in o or {} do W[k] = v end; run(4); wheel(6, 0xA015) end
+stow(); P[ME].a = nil; run(1); shut(); run(4); check(#sent == 1 and sent[1] == "stow:31" and P[PA].b == 32 and has("still owned"), "you stow slot 1: they stow slot 1 and keep slot 2")
+stow(); P[ME].b = nil; run(1); shut(); run(4); check(#sent == 1 and sent[1] == "stow:32" and P[PA].a == 31, "you stow slot 2: they stow slot 2 and keep slot 1")
+stow(); P[ME].a = nil; P[ME].b = nil; run(1); P[PA].a, P[PA].b = nil, nil; shut(); run(6); check(#sent == 0, "you stow both: the game has them do it")
+stow(); P[ME].a = nil; P[ME].b = nil; shut(); run(8); check(#sent == 2, "and if it does not, they do")
+stow(); P[PA].a = nil; P[ME].a = nil; run(1); shut(); run(4); check(#sent == 0, "their slot is empty: nothing")
+start(); store.slot1_Lucia = "0000A020"; run(4); wheel(6, 0xA015); P[ME].a = nil; run(1); shut(); run(4); check(#sent == 1 and sent[1] == "stow:32", "their choice for that slot goes, wherever they carry it")
+stow(); P[ME].a = 24; run(1); shut(); run(5); check(P[PA].a == 31, "swapping a gun is not stowing one")
+stow(); P[ME].a = nil; run(1.2); P[ME].a = 21; run(5); check(P[PA].a == 31, "stowed and taken back at once: they keep theirs")
+start(); run(4); P[ME].a = nil; run(6); check(#sent == 0, "dropping a gun away from the trunk is not stowing it")
+start(); run(4); wheel(6, 0xA015, 4); P[ME].a = nil; shut(); run(6); check(#sent == 0, "nor in the normal wheel")
+start(); run(4); P[ME].hand, P[PA].hand = 21, 31; run(3); wheel(6, 0xA015); P[ME].hand = nil; P[ME].a = nil; run(1); shut(); run(5); check(#sent == 1 and sent[1] == "stow:31" and P[PA].hand == nil, "also when both of you were holding them")
+stow({ dist = 40 }); P[ME].a = nil; run(1); shut(); run(4); check(#sent == 0, "nothing while they are far away"); W.dist = 3; run(3); check(#sent == 1, "but once they are back")
+stow({ owned = { 32, 33 } }); P[ME].a = nil; run(1); shut(); run(5); check(#sent == 0, "a gun that is not in their list is never asked for")
+stow({ eaten = true }); P[ME].a = nil; run(1); shut(); run(4); check(subs == 1 and has("GONE"), "a gun that got lost is reported"); sent = {}; wheel(6, 0xA016); P[ME].b = nil; run(1); shut(); run(5); check(#sent == 0, "and it is not tried again")
+stow(); W.swap = true; P[ME].a = nil; run(1); W.swap = false; shut(); run(5); check(#sent == 0, "a character swap forgets it")
+
+-- noticing the trunk
+trunk({ lastcar = false }); wheel(6, 0xA015); shut(); run(0.5); P[ME].a = 21; run(4); check(#sent == 1, "no last vehicle (just loaded a save): the trunk wheel is enough")
+trunk({ lastcar = false }); wheel(6, 0xA015); P[ME].a = 21; run(4); check(#sent == 1, "also when the gun appears before the wheel closes")
+trunk({ lastcar = false }); P[ME].a = 21; run(4); check(#sent == 0 and has("not counted"), "a gun from the ground does not count, and the log says why")
+trunk({ car = 60 }); P[ME].a = 21; run(4); check(#sent == 0 and has("not counted"), "nor away from your car")
+trunk({ lastcar = false }); wheel(6, 0xA015); shut(); run(8); P[ME].a = 21; run(4); check(#sent == 0, "nor long after the wheel closed")
+trunk({ lastcar = false }); wheel(6, 0xA015, 4); shut(); P[ME].a = 21; run(4); check(#sent == 0, "the normal wheel is not the trunk")
+trunk({ lastcar = false }); wheel(6, 0xA015); shut(); W.cut = true; run(1); P[ME].a = 21; run(0.5); W.cut = false; run(4); check(#sent == 1, "a cutscene flag just before the gun appears does not hide it")
+trunk({ lastcar = false }); wheel(6, 0xA015); shut(); W.cut = true; run(9); P[ME].a = 21; W.cut = false; run(4); check(#sent == 1, "even a long one")
+trunk(); P[ME].a = 21; run(4); sent = {}; W.cut = true; run(9); W.cut = false; P[PA].a = nil; run(4); check(#sent == 0, "guns you already had are not new after a cutscene")
+trunk(); W.swap = true; run(1); W.me = L; W.swap = false; P[ME].a = 21; run(4); check(#sent == 0, "a character swap starts afresh")
+trunk(); W.me = L; P[ME].a = 21; run(4); check(#sent == 0, "even when the swap itself was not seen")
+start(); run(1); check(not string.find(MENU, "better_crims_guns", 1, true) and not string.find(MENU, "better_crims_lucia", 1, true), "the gun pages and the outfit pages are gone")
+start(); W.broken = "PED::_GET_PED_BLACKBOARD_SCRIPT_HASH"; P[PA].a, P[PA].b, P[ME].a = nil, nil, nil; store.slot1_Lucia = "0000A022"; run(1); wheel(6, HIND); shut(); P[ME].a = 21; run(4); check(has("wheel turned off") and sent[1] == "take:34", "a failing wheel leaves the trunk part working")
+
+-- menu
+start("first run"); W.known = { [501] = true }; P[PA].a, P[PA].b, P[ME].a = nil, nil, nil; body(J); body(L); run(4); P[ME].a = 21; you(777); run(8); check(#sent == 0, "does nothing on first install until you turn it on")
+start(); store.slot1_Lucia = "0000A022"; P[PA].a, P[PA].b, P[ME].a = nil, nil, nil; run(4); W.cmd = '{"session":"a","seq":1,"menu_id":"better_crims","item_id":"trunk","type":"toggle","value":false}'; run(0.2)
+P[ME].a = 21; run(4); check(#sent == 0 and store.trunk == false, "the trunk switch turns the trunk part off")
+W.known = { [501] = true }; body(J); body(L); run(3); you(777); run(8); check(wears(L) == 504, "clothes still work with the trunk part off")
+start("keep settings"); P[ME].a = nil; run(4); P[ME].a = 21; run(4); check(#sent == 0, "the switch is remembered after a restart")
+local function press() W.cmd = '{"session":"b","seq":1,"menu_id":"better_crims","item_id":"dress","type":"action"}'; run(6) end
+start(); store.clothes = false; body(L); press(); check(wears(L) == 504 and W.wear[L] == 0xFEFD631D, "the menu button: she puts on her next outfit, also when the police don't know her clothes")
+W.cmd = '{"session":"b","seq":2,"menu_id":"better_crims","item_id":"dress","type":"action"}'; run(6); check(wears(L) == 503, "pressed again: the one after that")
+start(); body(L); W.partner = false; press(); check(untouched() and subs == 1, "the button without a partner: a message")
+start(); body(L); W.dud = true; press(); run(12); check(has("clothes turned off"), "the button, nothing changes: turned off"); W.dud = false; W.cmd = '{"session":"b","seq":2,"menu_id":"better_crims","item_id":"dress","type":"action"}'; run(6); check(wears(L) ~= 501, "and pressing it again tries again")
+
+-- loot bags
+local function bags(list, set) start(); store.loot = true; start("keep settings"); store.loot = true; for k, v in set or {} do W[k] = v end; W.bags = list; run(2) end
+local function gave() local n = 0; for _, x in sent do if x == "give" then n += 1 end end; return n end
+local function fill(n, item, many) W.bags[n].loot = { { item, many } } end
+bags({ [50] = { on = ME, at = "left", loot = {} } }); check(has("bag, left hand: 0.0% full"), "an empty bag is seen")
+fill(50, 0xB001, 51); run(6); check(gave() == 0 and has("96.9% full"), "nearly full: nothing")
+fill(50, 0xB001, 52); run(3); check(gave() == 1 and W.bags[50].on == PA and has("your partner has the bag, left hand, 98.8% full"), "52 x 1900 = 98800, the game's own limit: handed over, once")
+run(20); check(gave() == 1, "and nothing more after that")
+bags({ [50] = { on = ME, at = "left", loot = { { 0xB003, 1 } } } }); run(20); check(gave() == 0 and has("100.0% full") and has("first seen"), "a bag that is already full when you get it: nothing")
+W.bags[50].at = "back"; run(3); W.bags[50].at = "right"; run(10); check(gave() == 0, "also when it goes to your back and to your hand again")
+W.bags = {}; run(20); W.bags = { [50] = { on = ME, at = "left", loot = { { 0xB003, 1 } } } }; run(10); check(gave() == 0, "dropped and picked up again, full: nothing")
+W.bags[51] = { on = PA, at = "left", loot = {} }; run(3); fill(51, 0xB003, 1); run(10); check(gave() == 0, "your partner fills theirs: nothing")
+bags({ [50] = { on = ME, at = "left", loot = {} }, [51] = { on = ME, at = "back", loot = { { 0xB003, 1 } } } }); run(5); fill(50, 0xB003, 1); run(3); check(gave() == 1 and W.bags[50].on == PA and W.bags[51].on == ME, "a full one on your back stays there; the one you just filled goes")
+bags({ [50] = { on = ME, at = "left", loot = { { 0xB002, 12 } } } }); W.bags[50].loot = { { 0xB002, 12 }, { 0xB004, 28 } }; run(3); check(gave() == 1, "different kinds of loot are added up")
+bags({ [50] = { on = ME, at = "left", loot = { { 0xB005, 5 }, { 0xB001, 40 } } } }); W.bags[50].loot = { { 0xB005, 5 }, { 0xB001, 19 }, { 0xB001, 26 } }; run(3); check(gave() == 1 and has("100.5% full"), "the owner's own jewellery bag, as read in his game, is full")
+bags({ [50] = { on = ME, at = "left", loot = {} }, [51] = { on = PA, at = "left", loot = {} } }, { newid = true }); fill(50, 0xB003, 1); run(20); check(gave() == 1 and has("your partner has the bag") and not has("did not get"), "the bag gets a new id with your partner, who already had one: still counted as handed over")
+bags({ [50] = { on = ME, at = "left", kind = 3, loot = {} } }); fill(50, 0xB003, 1); run(5); check(gave() == 0 and not has("loot: bag"), "something else you carry is not a stash bag")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { nogive = true }); fill(50, 0xB003, 1); run(5); check(gave() == 0, "not a good moment: waits"); W.nogive = false; run(3); check(gave() == 1, "and hands it over when it is")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { refuses = true }); fill(50, 0xB003, 1); run(35); W.refuses = false; run(10); check(gave() == 0 and has("your partner can't take another bag") and subs == 0, "your partner can't take it for 30 seconds: the game goes on as usual, no message")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { dist = 40 }); fill(50, 0xB003, 1); run(20); check(gave() == 0, "your partner is far away: nothing")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { nogive = true }); fill(50, 0xB003, 1); run(2); W.bags[50].at = "back"; run(1); W.nogive = false; run(10); check(gave() == 1, "you put it on your back meanwhile: handed over from there")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { nogive = true }); fill(50, 0xB003, 1); run(2); W.bags[50].at = "back"; W.bags[51] = { on = ME, at = "left", loot = {} }; W.nogive = false; run(20); check(gave() == 0 and has("another bag"), "but not when you already have a new one in your hand: the game could give that one")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { mission = true }); fill(50, 0xB003, 1); run(5); W.mission = false; run(10); check(gave() == 0, "filled in a mission: nothing, also not afterwards")
+bags({ [50] = { on = ME, at = "back", loot = {} } }, { busyloot = true }); fill(50, 0xB003, 1); run(6); check(gave() == 0 and has("you are busy looting"), "in the middle of smashing a case: waits"); W.busyloot = false; run(1); check(gave() == 1 and W.bags[50].on == PA, "and hands it over as soon as the game says you can be interrupted")
+bags({ [50] = { on = ME, at = "back", loot = {} } }, { looting = true }); fill(50, 0xB003, 1); run(4); check(W.drops >= 2 and W.bags[50].on == ME, "the game drops it: asked again"); W.looting = false; run(3); check(W.bags[50].on == PA and has("your partner has the bag"), "until it works"); local n = gave(); run(40); check(gave() == n, "then it stops")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { fumble = true }); fill(50, 0xB003, 1); run(60); n = gave(); check(n > 5 and n < 32 and has("no handover: it did not happen") and subs == 0, "it never works: 30 seconds at most"); run(60); check(gave() == n, "not again after that"); W.fumble = false; fill(50, 0xB001, 1); run(1); fill(50, 0xB003, 1); run(3); check(gave() == n + 1 and W.bags[50].on == PA, "the next bag you fill is tried again")
+bags({ [50] = { on = ME, at = "left", loot = {} } }, { fumble = true, state = 1 }); fill(50, 0xB003, 1); run(5); check(gave() == 1, "it is under way: not asked twice")
+bags({ [50] = { on = ME, at = "back", loot = {} } }, { busyloot = true }); fill(50, 0xB003, 1); run(2); W.bags[50].at = "left"; W.bags[51] = { on = ME, at = "back", loot = {} }; W.busyloot = false; run(2); check(gave() == 1 and W.bags[50].on == PA and W.bags[51].on == ME, "as in his robbery: the full one goes to your hand, a new one to your back: the full one is given")
+bags({ [50] = { on = ME, at = "left", loot = { { 0xB003, 1 } } }, [51] = { on = ME, at = "back", loot = {} } }); fill(51, 0xB003, 1); run(2); check(gave() == 1 and W.bags[50].on == PA, "the older one in your hand is full too: that one goes, not stuck")
+local function bag_button(seq) W.cmd = '{"session":"b","seq":' .. seq .. ',"menu_id":"better_crims","item_id":"bag","type":"action"}'; run(4) end
+start(); W.bags = { [50] = { on = ME, at = "right", loot = { { 0xB001, 3 } } } }; run(5); check(#sent == 0 and not has("loot:"), "switched off: it doesn't look at bags"); fill(50, 0xB003, 1); run(5); check(gave() == 0, "and hands nothing over")
+bag_button(1); check(gave() == 1 and W.bags[50].on == PA and has("partner at 3.0 m"), "the button works also when it is off, for any bag you carry")
+bag_button(2); check(gave() == 1 and string.find(SHOWN, "you have no stash bag", 1, true) ~= nil, "the button without a bag: says so")
+start(); W.bags = { [50] = { on = ME, at = "back", loot = {} } }; bag_button(1); check(gave() == 1 and W.bags[50].on == PA, "the button works for the bag on your back")
+W.bags[51] = { on = ME, at = "left", loot = {} }; bag_button(2); check(gave() == 2 and W.bags[51].on == PA, "and for a second bag")
+start(); W.bags = { [50] = { on = ME, at = "right", loot = {} } }; W.mission = true; bag_button(1); W.mission = false; run(5); check(gave() == 0 and string.find(SHOWN, "right now", 1, true) ~= nil, "the button in a mission: says so, nothing later")
+
+-- bags in the boot
+local function boot(list, set) bags(list, set); store.loot = false; store.boot = true; start("keep settings"); for k, v in set or {} do W[k] = v end; W.bags = list; run(2) end
+local function count(what) local n = 0; for _, x in sent do if string.sub(x, 1, 4) == what then n += 1 end end; return n end
+local function stows() return count("stow") end
+local function moves() return count("move") end
+local function mine_in(n) W.bags[n].on, W.bags[n].at = CAR, nil end
+local B = function() return { [50] = { on = ME, at = "left", loot = {} }, [51] = { on = PA, at = "back", loot = {} }, [52] = { on = PA, at = "left", loot = {} } } end
+boot(B()); run(5); check(stows() == 0, "you do nothing: your partner keeps their bags"); mine_in(50); run(20); check(stows() == 2 and moves() == 2 and in_boot() == 3 and has("the boot has 3"), "you put a bag in the boot: your partner puts both of theirs in"); check(count("give") == 0, "nothing goes through your hands"); check(table.find(sent, "close") ~= nil and W.door == 0, "and closes the boot"); check(W.moved_after > 1 and W.moved_after < 1.5, "the bag leaves their hand while they are at the boot"); run(60); check(stows() == 2 and moves() == 2, "then nothing more")
+boot(B()); W.bags[51].loot = { { 0xB003, 1 } }; mine_in(50); run(20); check(in_boot() == 3 and W.bags[71].on == CAR and W.bags[71].loot[1][1] == 0xB003, "the game gives a moved bag a new id: still counted, loot and all")
+boot(B()); mine_in(50); run(20); check(count("away") == 2 and #sent > 0 and not W.bags[51] and not W.bags[52], "what you saw of the bags is taken off your partner")
+boot(B(), { sticky = true }); mine_in(50); run(60); check(stows() == 2 and moves() == 2 and in_boot() == 3 and table.find(sent, "close") ~= nil, "it can't be taken off: still both in, once each, and done")
+boot({ [50] = { on = ME, at = "left", loot = {} }, [51] = { on = PA, at = "back", loot = {}, ghost = true }, [52] = { on = PA, at = "left", loot = {} } }); mine_in(50); run(20); check(stows() == 1 and count("away") == 2 and not W.bags[51] and in_boot() == 2, "a leftover from the last version is taken off, the real bag goes in")
+boot(B(), { walk = 6 }); mine_in(50); run(2); check(moves() == 0, "still walking: not yet"); run(30); check(moves() == 2, "and at the boot it goes in")
+boot(B()); W.bags[50].on = "ground"; run(20); check(stows() == 0, "you drop your bag next to the car: nothing")
+boot(B()); W.bags[51].on = "ground"; W.bags[50].on, W.bags[50].at = PA, "back"; run(20); check(stows() == 0, "you give your bag to your partner: nothing")
+boot({ [50] = { on = CAR, loot = {} }, [51] = { on = PA, at = "back", loot = {} } }); W.bags[50].on, W.bags[50].at = ME, "left"; run(20); check(stows() == 0, "you take one out of the boot: nothing")
+boot(B(), { car = 30 }); mine_in(50); run(20); check(stows() == 0, "far from the car: nothing")
+boot({ [50] = { on = ME, at = "left", loot = {} } }); mine_in(50); run(20); check(stows() == 0 and subs == 0, "your partner has no bag: nothing, no message")
+boot(B(), { open = 1, page = 5 }); mine_in(50); run(6); check(stows() == 0 and has("you are still at the boot"), "waits while you have the trunk wheel open"); W.open = 0; run(20); check(stows() == 2, "and goes when you are done")
+boot(B(), { pbusy = true }); mine_in(50); run(6); check(stows() == 0, "waits while your partner is busy"); W.pbusy = false; run(20); check(stows() == 2, "and goes after that")
+boot(B(), { refused = true }); mine_in(50); run(90); check(stows() == 1 and moves() == 1 and in_boot() == 1 and W.bags[52].on == PA and has("refused"), "the game refuses the move: tried once, the bag stays with your partner")
+boot(B(), { lazy = true }); mine_in(50); run(90); check(stows() == 1 and moves() == 1 and in_boot() == 1 and has("does not have one more (1, was 1); your partner still has"), "the game says yes and nothing moves: tried once, it stops")
+boot(B(), { lost = true }); mine_in(50); run(90); check(stows() == 1 and moves() == 1 and W.bags[51].on == PA and has("no longer has"), "a bag that leaves and does not arrive: it stops, the other bag is not touched")
+boot(B(), { stiff = true }); mine_in(50); run(20); check(moves() == 2 and in_boot() == 3 and has("did not start"), "the animation does not start: the bags go in all the same")
+boot(B(), { places = 2 }); mine_in(50); run(20); check(stows() == 1 and in_boot() == 2, "room for one more: your partner puts one in and keeps the other"); check(table.find(sent, "close") ~= nil, "and closes the boot")
+boot(B(), { places = 1 }); mine_in(50); run(20); check(stows() == 0 and has("the boot is full") and subs == 0, "no room left after yours: your partner keeps both")
+boot(B(), { noboot = true }); mine_in(50); run(20); check(stows() == 0, "a vehicle without a boot: nothing")
+boot(B(), { mission = true }); mine_in(50); run(5); W.mission = false; run(20); check(stows() == 0, "in a mission: nothing, also not afterwards")
+boot(B(), { incar = { [PA] = true } }); mine_in(50); run(80); check(stows() == 0 and has("your partner is in a vehicle"), "your partner sits in a car: nothing")
+boot(B(), { dist = 12 }); mine_in(50); run(20); check(moves() == 0 and W.bags[52].on == PA and has("did not get to the boot"), "your partner does not get to the boot: nothing is moved")
+boot(B(), { bagitem = 0xABCDEF01 }); mine_in(50); run(20); check(stows() == 2, "another kind of stash bag counts too")
+boot({ [50] = { on = ME, at = "left", loot = {} }, [53] = { on = ME, at = "back", loot = {} }, [51] = { on = PA, at = "back", loot = {} } }); mine_in(50); run(20); check(stows() == 1 and in_boot() == 2 and W.bags[53].on == ME, "your own other bag stays with you")
+boot(B(), { pastate = 1 }); mine_in(50); run(6); check(moves() == 1 and stows() == 1 and has("the bag is in"), "the bag is in but their animation still runs: the next one waits"); W.pastate = 7; run(20); check(stows() == 2, "and goes when it has ended")
+local function stow_button(seq) W.cmd = '{"session":"b","seq":' .. seq .. ',"menu_id":"better_crims","item_id":"stowbag","type":"action"}'; run(20) end
+start(); W.bags = B(); run(3); mine_in(50); run(10); check(stows() == 0, "switched off: nothing"); check(W.looked == nil, "and it does not look for vehicles"); stow_button(1); check(stows() == 2 and in_boot() == 3, "the button works also when it is off")
+stow_button(2); check(stows() == 2 and string.find(SHOWN, "no stash bag", 1, true) ~= nil, "the button without bags: says so"); W.car = 40; stow_button(3); check(string.find(SHOWN, "not close enough", 1, true) ~= nil, "the button far from the car: says so")
+
+-- the car you stand at
+start(); W.bags = B(); W.lastcar = false; W.around = { VAN, CAR }; run(3); stow_button(1); check(stows() == 2 and in_boot() == 2 and has("boot vehicle: nearest"), "a car nobody sat in: found, also with a nearer one without a boot")
+boot(B(), { lastcar = false, around = { CAR } }); mine_in(50); run(20); check(stows() == 2 and in_boot() == 3, "putting your bag in a car nobody sat in starts it by itself"); check(W.looked < 30, "it looks once a second at most")
+start(); W.bags = B(); W.lastcar = false; W.around = { CAR }; W.car = 40; run(3); stow_button(1); check(stows() == 0 and string.find(SHOWN, "not close enough", 1, true) ~= nil, "a car the game says is near but is not: no")
+start(); W.bags = B(); W.lastcar = false; W.used = { [ME] = true }; run(3); mine_in(50); stow_button(1); check(stows() == 2, "none found: the car you used last")
+start(); W.bags = B(); W.lastcar = false; W.used = { [PA] = true }; run(3); mine_in(50); stow_button(1); check(stows() == 2, "or the one your partner used last")
+start(); W.bags = B(); W.lastcar = false; run(3); stow_button(1); check(stows() == 0 and string.find(SHOWN, "not close enough", 1, true) ~= nil, "no vehicle at all: says so")
+
+-- always change with you
+local function always(known, set) start(); store.clothes = false; store.always = true; start("keep settings"); store.always = true; W.known = known; for k, v in set or {} do W[k] = v end; body(J); body(L); run(3); you(777); run(8) end
+always({}); check(wears(L) == 504, "always: she changes with you, also when the police don't know her clothes")
+always({ [504] = true }); check(wears(L) == 503, "always: still skips outfits the police know")
+always({ [501] = true, [777] = true }); check(untouched() and has("your partner stays as they are"), "always: the police know your new clothes: she stays as she is")
+always({ [502] = true, [503] = true, [504] = true }); check(untouched() and subs == 1, "always: no clean outfit left: no change, one message")
+always({}, { aware = true }); check(untouched(), "always: waits while police can see her"); W.aware = false; run(5); check(wears(L) == 504, "always: changes once they can't")
+always({}, { car = 60 }); check(untouched(), "always: changing away from the car does nothing")
+always({}, { mission = true }); check(untouched(), "always: nothing in a mission")
+start(); W.cmd = '{"session":"b","seq":1,"menu_id":"better_crims","item_id":"always","type":"toggle","value":true}'; run(3); check(store.always == true and string.find(MENU, "Always change with you", 1, true) ~= nil, "always: the switch is in the menu and is remembered")
+
+-- masks: the game copies one kind of head piece at a time to the partner; the mod adds hat and glasses, and takes all off
+local FULL, DUST, GAITER, HAT, SHADES = 0xC1000001, 0xC1000009, 0xC2000001, 0xC3000001, 0xC4000001
+local function head(c, ...) local l = {}; for _, x in body(c) do if string.sub(x, 1, 2) ~= "0x" then table.insert(l, x) end end; for _, k in { ... } do table.insert(l, piece(k)) end; W.body[c] = l end
+local function has_on(c, k) for _, x in body(c) do if string.sub(x, 11) == string.format("%08X", k) then return true end end; return false end
+local function masks(set) start(); store.trunk, store.guns, store.clothes = nil, nil, nil; store.masks = true; start("keep settings"); store.masks = true; for k, v in set or {} do W[k] = v end; W.objects = true; W.wear[L] = 0xFD375F91; head(J); head(L, HAT, SHADES); run(5); head(L); run(4) end
+local function items_tab(f) W.open, W.page, W.itab, W.tab = 1, 4, 1, 0; run(1); W.open = 0; run(0.5); f(); end
+local function on(mine, theirs) items_tab(function() head(J, mine); run(1); if theirs then head(L, theirs) end; run(12) end) end
+local function off(left) items_tab(function() head(J); run(1); if not left then local l = {}; for _, x in body(L) do local k = tonumber(string.sub(x, 11, 12), 16); if not (k == 0xC1 or k == 0xC2) or string.sub(x, 1, 2) ~= "0x" then table.insert(l, x) end end; W.body[L] = l end; run(12) end) end
+local function bare() return not (has_on(L, GAITER) or has_on(L, HAT) or has_on(L, SHADES)) end
+masks(); check(store.hat_Lucia ~= nil and store.glasses_Lucia ~= nil, "masks: remembers the hat and glasses they wore"); check(#sent == 0, "masks: and does nothing by itself")
+on(FULL, GAITER); check(has_on(L, GAITER) and has_on(L, HAT) and has_on(L, SHADES), "masks: your full mask, their gaiter: hat and glasses on too"); check(#W.flesh[L] == 40 and wears(L) == 501 and leaks() == 0, "masks: body and clothes stay, nothing left behind")
+off(); check(bare(), "masks: your mask off: gaiter, hat and glasses all off"); check(#W.flesh[L] == 40 and wears(L) == 501 and leaks() == 0, "masks: body and clothes stay then too")
+on(FULL, GAITER); check(has_on(L, HAT) and has_on(L, SHADES), "masks: and again"); off(true); check(bare(), "masks: the game leaves their gaiter on: it comes off all the same")
+masks(); on(FULL, FULL); check(not has_on(L, HAT) and not has_on(L, SHADES) and #sent == 0, "masks: their mask is a full one: only the mask")
+masks(); on(GAITER, GAITER); check(#sent == 0, "masks: you wear a gaiter yourself: left to the game"); off(); check(#sent == 0, "masks: also when it comes off")
+masks(); on(DUST, GAITER); check(#sent == 0, "masks: a mask that leaves room is not a full one")
+masks(); on(FULL, DUST); check(has_on(L, HAT) and has_on(L, SHADES), "masks: their mask leaves room: hat and glasses")
+masks(); head(J, FULL); run(1); head(L, GAITER); run(12); check(#sent == 0, "masks: a mask that did not come from the wheel: nothing")
+masks({ mission = true }); on(FULL, GAITER); check(#sent == 0, "masks: in a mission: nothing")
+masks(); items_tab(function() W.body[J] = items_of(777); table.insert(W.body[J], piece(FULL)); run(1); head(L, GAITER); run(12) end); check(#sent == 0 and has("3 other clothes") == false and has("other clothes changed"), "masks: a whole outfit with a mask: nothing")
+masks(); on(FULL); check(#sent == 0 and has("put no mask on"), "masks: your partner puts no mask on: nothing")
+masks(); store.hat_Lucia, store.glasses_Lucia = nil, nil; on(FULL, GAITER); check(not has_on(L, HAT) and has_on(L, GAITER), "masks: no hat or glasses known: only the gaiter"); off(); check(bare(), "masks: fine too when it comes off")
+masks(); head(L, HAT, 0xC4000009); run(5); head(L); run(4); on(FULL, GAITER); check(has_on(L, HAT) and not has_on(L, 0xC4000009), "masks: glasses that don't go with the hat stay off")
+masks({ refuse = true }); on(FULL, GAITER); check(has("refused to load") and leaks() == 0 and has_on(L, GAITER), "masks: the game refuses: it stops, nothing left behind")
+masks({ never = true }); on(FULL, GAITER); check(has("did not load") and leaks() == 0, "masks: it never loads: it stops")
+masks({ dud = true }); on(FULL, GAITER); run(20); local n = 0; for _, x in sent do if x == "on" then n += 1 end end; check(n == 2 and leaks() == 0, "masks: put on but nothing changes: twice at most")
+masks({ partner = false }); on(FULL); check(#sent == 0, "masks: no partner: nothing")
+store.masks = nil; start("keep settings"); store.masks = nil; W.objects = true; head(J); head(L, GAITER); run(4); on(FULL, GAITER); check(#sent == 0, "masks: switched off: nothing")
+
+-- taking off a hat and glasses is no change of clothes
+start(); W.known = { [501] = true }; head(J, HAT, SHADES); body(L); run(3); head(J); run(8); check(untouched() and not has("you changed"), "hat and glasses off together: not a change of clothes")
+start(); W.known = { [501] = true }; head(J, HAT); body(L); run(3); W.body[J] = items_of(777); run(8); check(wears(L) == 504, "clothes and a hat together still are")
+
+-- the stars in the normal wheel
+local function normal(focus, item) wheel(focus, item, 4) end
+local function pair() start(); W.mine = { 21, 22, 24 }; P[ME].a, P[ME].b = 21, 22; store.slot1_Jason, store.slot2_Jason = "0000A015", "0000A016"; run(4) end
+pair(); normal(2, 0x5595784F); check(stars() == "LB", "normal wheel: both tiles have their star")
+normal(6, 0xA015); check(stars() == "LB" and not drawn("text") and not drawn("hint"), "normal wheel: no words in the middle, no buttons")
+tap(); check(chose("Jason", "0000A015", "0000A016"), "normal wheel: Triangle still changes no choice")
+W.buttons.DPAD_LEFT = true; tick(1 / 30); W.buttons.DPAD_LEFT = nil; run(2); check(#sent == 0, "normal wheel: D-pad left takes no guns")
+normal(6, 0xA018); check(stars() == "B", "normal wheel: another gun in the left tile: its star goes")
+W.tab = 0; run(0.4); check(#DRAWN == 0, "normal wheel: nothing on the other tabs"); W.tab = 1
+shut(); check(#DRAWN == 0, "normal wheel closed: nothing drawn")
+wheel(6, 0xA015); check(drawn("text", "PREFERRED FOR SLOT 1") ~= nil and drawn("hint", "EQUIPPED") ~= nil, "the trunk wheel after it is as before")
+shut(); store.trunk = false; start("keep settings"); store.trunk = false; start("keep settings"); run(1); normal(6, 0xA015); check(#DRAWN == 0, "the gun switch off: no stars in the normal wheel either")
+
+-- faults
+start(); run(12); check(has("slowest scripts: other 25.0 ms (average 1.00), quick 3.0 ms"), "the log names the slowest scripts")
+start(); run(5); check(not has("slow:"), "no word about speed while all is quick"); W.slow = "PLAYER::GET_PLAYERS_LAST_VEHICLE"; body(J); run(3); you(777); run(10); local s = 0; for _, l in log do if string.find(l, "slow: clothes", 1, true) then s += 1 end end; check(s == 1, "a slow part is named in the log, once in a while")
+start(); W.broken = "WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"; run(5); local f = 0; for _, l in log do if string.find(l, "turned off", 1, true) then f += 1 end end
+check(f == 1, "a failing gun call turns the trunk part off once"); W.known = { [501] = true }; body(J); body(L); run(3); you(777); run(8); check(wears(L) == 504, "and leaves clothes working")

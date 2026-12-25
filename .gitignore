@@ -1,0 +1,8 @@
+# what the build and the checks leave behind
+release/
+*.asi
+*.lib
+*.pdb
+*.log
+*.exe
+__pycache__/
