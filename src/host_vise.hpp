@@ -391,16 +391,44 @@ void set(const std::string& key, bool value)
 }
 void remove(const std::string& key) { if (g_settings.erase(key)) save(); }
 
-bool key_down(const char* name)
+static const std::map<std::string, int>& key_codes()
 {
-    static const std::map<std::string, int> KEY_CODES = {{"LEFT", VK_LEFT}, {"F7", VK_F7}, {"TAB", VK_TAB}, {"SPACE", VK_SPACE}, {"SHIFT", VK_SHIFT}, {"MOUSE1", VK_LBUTTON}, {"MOUSE2", VK_RBUTTON}};
+    static const std::map<std::string, int> CODES = [] {
+        std::map<std::string, int> m = {{"MOUSE1", VK_LBUTTON}, {"MOUSE2", VK_RBUTTON}, {"MOUSE3", VK_MBUTTON}, {"MOUSE4", VK_XBUTTON1}, {"MOUSE5", VK_XBUTTON2},
+            {"BACKSPACE", VK_BACK}, {"TAB", VK_TAB}, {"ENTER", VK_RETURN}, {"SHIFT", VK_SHIFT}, {"CTRL", VK_CONTROL}, {"ALT", VK_MENU}, {"CAPSLOCK", VK_CAPITAL}, {"ESCAPE", VK_ESCAPE}, {"SPACE", VK_SPACE},
+            {"PAGEUP", VK_PRIOR}, {"PAGEDOWN", VK_NEXT}, {"END", VK_END}, {"HOME", VK_HOME}, {"LEFT", VK_LEFT}, {"UP", VK_UP}, {"RIGHT", VK_RIGHT}, {"DOWN", VK_DOWN}, {"INSERT", VK_INSERT}, {"DELETE", VK_DELETE},
+            {";", VK_OEM_1}, {"=", VK_OEM_PLUS}, {",", VK_OEM_COMMA}, {"-", VK_OEM_MINUS}, {".", VK_OEM_PERIOD}, {"/", VK_OEM_2}, {"`", VK_OEM_3}, {"[", VK_OEM_4}, {"BACKSLASH", VK_OEM_5}, {"]", VK_OEM_6}, {"'", VK_OEM_7}, {"<", VK_OEM_102},
+            {"NUM*", VK_MULTIPLY}, {"NUM+", VK_ADD}, {"NUM-", VK_SUBTRACT}, {"NUM.", VK_DECIMAL}, {"NUM/", VK_DIVIDE}};
+        for (char c = 'A'; c <= 'Z'; c++)
+            m[std::string(1, c)] = c;
+        for (int i = 0; i < 10; i++)
+            m[std::to_string(i)] = '0' + i, m["NUM" + std::to_string(i)] = VK_NUMPAD0 + i;
+        for (int i = 1; i <= 12; i++)
+            m["F" + std::to_string(i)] = VK_F1 + i - 1;
+        return m;
+    }();
+    return CODES;
+}
+static bool in_front() // is the game the window you type in?
+{
     DWORD process = 0;
     const HWND window = GetForegroundWindow();
-    if (!window || !GetWindowThreadProcessId(window, &process) || process != GetCurrentProcessId())
-        return false;
-    const auto code = KEY_CODES.find(name);
-    return (GetAsyncKeyState(code != KEY_CODES.end() ? code->second : name[0]) & 0x8000) != 0;
+    return window && GetWindowThreadProcessId(window, &process) && process == GetCurrentProcessId();
 }
+bool key_down(const char* name)
+{
+    const auto code = key_codes().find(name);
+    return code != key_codes().end() && (GetAsyncKeyState(code->second) & 0x8000) != 0 && in_front();
+}
+std::string pressed_key()
+{
+    if (in_front())
+        for (const auto& [name, code] : key_codes())
+            if (GetAsyncKeyState(code) & 0x8000)
+                return name;
+    return "";
+}
+bool any_key() { return !pressed_key().empty(); }
 bool pad_down(const char* name) { return (vise::luau::current_pad_state().buttons & vise::luau::resolve_pad_button(name)) != 0; }
 double pad_axis(const char* name) { const int axis = vise::luau::resolve_pad_axis(name); return axis < 0 ? 0 : vise::luau::current_pad_state().axes[static_cast<size_t>(axis)]; }
 std::string pad_type() { return std::string(vise::luau::current_pad_type()); }
@@ -421,6 +449,262 @@ u32 joaat(const std::string& text)
 
 bool slowest(std::string&) { return false; } // that list is of Luau scripts
 
+// The first person lens. The game hands its final camera to the renderer in one function (0xF51CB0, the frame in rcx, its vertical
+// angle at +0x50); there the angle is changed, and nowhere else, so nothing of the game goes on with a changed one. That place, and
+// how to tell the player's own camera from others, are known from Larp-More-Better.
+namespace lens {
+constexpr u64 HAND_OVER = 0xF51CB0, VIEW_STATE = 0x5073C20, VIEW_KIND = 0x65B7D70, DIRECTOR_KIND = 0x65B6020;
+constexpr u64 PLAYERS_DIRECTOR = 0x99FECE8, DIRECTOR = 0x98C14E8, DIRECTORS = 0x98C14F4, CAMERAS = 0x98C15B4, CAMERA_CLASS = 0x98C1590;
+constexpr u32 ON_FOOT = 0xA2E92989, DRIVING = 0x1F13C983;
+constexpr double TAN_HALF_54 = 0.50952544949442879; // the game's own lens is 54 degrees high
+static std::atomic<float> g_want{0}, g_from{0}, g_to{0}; // degrees across a 16:9 screen, 0 is the game's own; the last change
+static std::atomic<bool> g_taken{false}; // something else had changed it already
+static vise_handle_t g_hook;
+static bool g_hooked;
+static u8* g_base;
+using HandOver = u64 (*)(u8*, u64, u64, u64);
+static HandOver g_original;
+
+template <class T> static T at(u64 rva) { return *reinterpret_cast<const T*>(g_base + rva); }
+
+static void change(u8* frame)
+{
+    const float want = g_want.load(std::memory_order_relaxed);
+    if (want <= 0 || !frame)
+        return;
+    u8* const director = at<u8*>(DIRECTOR);
+    if (at<u32>(DIRECTORS) != 1 || at<u32>(CAMERAS) != 1 || !director || director != at<u8*>(PLAYERS_DIRECTOR)
+        || *reinterpret_cast<u8**>(director) != g_base + DIRECTOR_KIND || (at<u32>(CAMERA_CLASS) != ON_FOOT && at<u32>(CAMERA_CLASS) != DRIVING))
+        return; // a cutscene, a blend, a phone
+    const u8* const view = reinterpret_cast<const u8* (*)()>(g_base + VIEW_STATE)();
+    if (!view || *reinterpret_cast<u8* const*>(view) != g_base + VIEW_KIND || *reinterpret_cast<const u32*>(view + 0x98) != 2)
+        return; // not first person
+    float& angle = *reinterpret_cast<float*>(frame + 0x50);
+    const float own = *reinterpret_cast<const float*>(director + 0x180 + 0x50);
+    if (std::memcmp(&angle, &own, 4) != 0) {
+        g_taken = true; // the launcher's own first person was quicker, or another mod
+        return;
+    }
+    if (!(own >= 1 && own <= 130))
+        return;
+    constexpr double RAD = 3.14159265358979 / 360; // half a degree
+    const double wider = std::tan(want * RAD) * 9 / 16 / TAN_HALF_54; // a zoom stays the same number of times
+    const float now = static_cast<float>(std::atan(std::tan(own * RAD) * wider) / RAD);
+    if (now >= 1 && now <= 130)
+        angle = now, g_from = own, g_to = now, g_taken = false;
+}
+
+static u64 instead(u8* frame, u64 b, u64 c, u64 d)
+{
+    change(frame);
+    return g_original(frame, b, c, d);
+}
+
+static std::string start()
+{
+    int32_t yes = 0;
+    u8* image = nullptr;
+    static const u8 STARTS[] = {0x56, 0x57, 0x48, 0x81, 0xEC, 0xF8, 0, 0, 0, 0xC5, 0x78, 0x29, 0xBC, 0x24, 0xE0, 0, 0, 0};
+    if (g_api->size < offsetof(vise_host_api_v1, unregister_hook) + sizeof(void*) || g_api->query_capability(g_api->ctx, view_of("hooks"), &yes) != VISE_OK || !yes)
+        return "this VISE is too old for it";
+    if (!(image = reinterpret_cast<u8*>(image_base())))
+        return "the game is not there yet";
+    g_base = image;
+    vise_hook_desc_v1 hook{};
+    hook.size = sizeof hook, hook.target_rva = HAND_OVER, hook.detour = reinterpret_cast<void*>(instead), hook.original = reinterpret_cast<void**>(&g_original);
+    hook.expected = STARTS, hook.expected_len = sizeof STARTS;
+    const vise_status_t status = g_api->register_hook(g_api->ctx, &hook, &g_hook);
+    g_hooked = status == VISE_OK;
+    return status == VISE_OK ? "" : status == VISE_ERR_ALREADY_REGISTERED ? "another plugin already changes it" : "VISE did not take the hook (" + std::to_string(static_cast<int>(status)) + ")";
+}
+
+static void stop()
+{
+    g_want = 0;
+    if (g_hooked)
+        g_api->unregister_hook(g_api->ctx, g_hook);
+    g_hooked = false;
+}
+} // namespace lens
+
+// A smash is a melee action, which the game picks once when they get to the glass (0x1DB0E90, for 0x9E886003). When none fits, how
+// they stand, how far away, you with a gun in your hand, there is no smash at all. So your partner gets the one that is asked for.
+namespace smash {
+constexpr u64 PICK = 0x1DB0E90, PUT = 0xA410B0, ACTIONS = 0xABB6490;
+constexpr u32 AT_GLASS = 0x9E886003;
+static std::atomic<u64> g_ped{0};
+static std::atomic<u32> g_wanted{0}, g_asked{0}, g_found{0}, g_given{0}, g_last{0};
+static vise_handle_t g_hook;
+static bool g_hooked;
+static u8* g_base;
+using Pick = u64 (*)(u8**, u8**, u32);
+static Pick g_original;
+
+struct Entry { u32 name, none; u8* action; };
+static u8* find(u32* name, u8* action) // by its name, or the name of it
+{
+    u8* const all = *reinterpret_cast<u8**>(g_base + ACTIONS);
+    u8* const table = all ? *reinterpret_cast<u8**>(all + 8) : nullptr;
+    const Entry* const list = table ? *reinterpret_cast<const Entry**>(table + 0xA0) : nullptr;
+    const u32 many = table ? *reinterpret_cast<const uint16_t*>(table + 0xA8) : 0;
+    for (u32 i = 0; list && i < many; i++)
+        if (action ? list[i].action == action : list[i].name == *name) {
+            *name = list[i].name;
+            return list[i].action;
+        }
+    return nullptr;
+}
+
+static u64 instead(u8** what, u8** choice, u32 kind)
+{
+    const u64 wanted = g_ped.load(std::memory_order_relaxed);
+    const u8* const about = kind == AT_GLASS && wanted != 0 && what ? *what : nullptr;
+    const bool theirs = about && *reinterpret_cast<const u64*>(about + 0x890) == wanted;
+    // Beside the action a choice has numbers that belong to it (+0x10 to +0x90). With another action those are as they were before.
+    u8 numbers[0x80];
+    if (theirs && choice)
+        std::memcpy(numbers, reinterpret_cast<const u8*>(choice) + 0x10, sizeof numbers);
+    const u64 answer = g_original(what, choice, kind);
+    if (!theirs || !choice)
+        return answer;
+    g_asked++;
+    u32 name = 0;
+    if (*choice) {
+        if (find(&name, *choice))
+            g_last = name;
+        g_found++;
+    }
+    name = g_wanted;
+    u8* const action = name ? find(&name, nullptr) : nullptr;
+    if (action && action != *choice) {
+        std::memcpy(reinterpret_cast<u8*>(choice) + 0x10, numbers, sizeof numbers);
+        reinterpret_cast<void (*)(u8**, u8*)>(g_base + PUT)(choice, action);
+        g_given++;
+    }
+    return answer;
+}
+
+static std::string start()
+{
+    if (g_hooked)
+        return "";
+    int32_t yes = 0;
+    static const u8 STARTS[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0x44, 0x24, 0x24, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xD6, 0x48, 0x8B, 0x09};
+    static const u8 PUTS[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x39, 0x11, 0x75, 0x08};
+    if (g_api->size < offsetof(vise_host_api_v1, unregister_hook) + sizeof(void*) || g_api->query_capability(g_api->ctx, view_of("hooks"), &yes) != VISE_OK || !yes)
+        return "this VISE is too old for it";
+    if (!(g_base = reinterpret_cast<u8*>(image_base())))
+        return "the game is not there yet";
+    if (std::memcmp(g_base + PUT, PUTS, sizeof PUTS) != 0)
+        return "another version of the game";
+    vise_hook_desc_v1 hook{};
+    hook.size = sizeof hook, hook.target_rva = PICK, hook.detour = reinterpret_cast<void*>(instead), hook.original = reinterpret_cast<void**>(&g_original);
+    hook.expected = STARTS, hook.expected_len = sizeof STARTS;
+    const vise_status_t status = g_api->register_hook(g_api->ctx, &hook, &g_hook);
+    g_hooked = status == VISE_OK;
+    return g_hooked ? "" : "VISE did not take the hook (" + std::to_string(static_cast<int>(status)) + ")";
+}
+
+static void stop()
+{
+    g_ped = 0;
+    if (g_hooked)
+        g_api->unregister_hook(g_api->ctx, g_hook);
+    g_hooked = false;
+}
+} // namespace smash
+
+std::string swings_start() { return smash::start(); }
+void swings_for(u64 ped, u32 action) { smash::g_wanted = action, smash::g_ped = ped; }
+Swings swings() { return {smash::g_asked, smash::g_found, smash::g_given, smash::g_last}; }
+
+std::string fov(double across) // 0 is the game's own. Says why when it can't.
+{
+    static bool tried = false;
+    static std::string why;
+    if (across > 0 && !tried)
+        why = lens::start(), tried = why != "the game is not there yet";
+    lens::g_want = static_cast<float>(why.empty() ? across : 0);
+    return why;
+}
+std::string fov_seen() // what it did last, for the log
+{
+    char text[96];
+    const float from = lens::g_from, to = lens::g_to;
+    std::snprintf(text, sizeof text, "%.0f degrees high made %.0f", from, to);
+    return lens::g_taken ? "something else changes it first" : to > 0 ? text : "";
+}
+
+// The first person FOV of the launcher the game runs in: Larp-More-Better's lmb.toml ([controls] first_person_fov) or VODKA's
+// settings.ini ([picture] first_person_fov). Theirs only works in their own first person, not in the game's.
+static bool number_in(const std::string& file, const std::string& section, int& value)
+{
+    std::FILE* in = std::fopen(file.c_str(), "rb");
+    std::string line, now;
+    bool found = false;
+    value = 0;
+    char part[512];
+    while (in && std::fgets(part, sizeof part, in)) {
+        line = part;
+        const size_t from = line.find_first_not_of("  \t\r\n");
+        if (from == std::string::npos)
+            continue;
+        if (line[from] == '[') {
+            const size_t to = line.find(']', from);
+            now = to == std::string::npos ? "" : line.substr(from + 1, to - from - 1);
+            continue;
+        }
+        const std::string key = "first_person_fov";
+        const size_t is = line.find('=');
+        if (now != section || is == std::string::npos || line.compare(from, key.size(), key) != 0 || line.find_first_not_of(" \t", from + key.size()) != is)
+            continue;
+        const size_t digit = line.find_first_not_of(" \t\"'", is + 1);
+        value = digit == std::string::npos ? 0 : std::atoi(line.c_str() + digit);
+        found = true;
+    }
+    if (in)
+        std::fclose(in);
+    return found;
+}
+
+int launcher_fov(std::string& where)
+{
+    static std::string file, section, name;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        const auto is = [](const std::string& f) { return GetFileAttributesA(f.c_str()) != INVALID_FILE_ATTRIBUTES; };
+        std::vector<std::string> lmb;
+        // Larp-More-Better's launcher starts the game with --config "...\lmb.toml"
+        const std::string line = GetCommandLineA();
+        if (size_t at = line.find("--config"); at != std::string::npos && (at = line.find_first_not_of("= \"", at + 8)) != std::string::npos)
+            if (const size_t end = line.find(".toml", at); end != std::string::npos)
+                lmb.push_back(line.substr(at, end + 5 - at));
+        char text[MAX_PATH * 2];
+        if (const DWORD n = GetEnvironmentVariableA("LARP_CONFIG", text, sizeof text); n > 0 && n < sizeof text)
+            lmb.push_back(text);
+        const DWORD n = GetModuleFileNameA(nullptr, text, sizeof text);
+        std::string folder(text, n < sizeof text ? n : 0), first;
+        for (int up = 0; up < 3 && folder.find_last_of('\\') != std::string::npos; up++) {
+            folder.resize(folder.find_last_of('\\'));
+            if (up == 0)
+                first = folder;
+            lmb.push_back(folder + "\\lmb.toml");
+        }
+        std::string data = first + "\\data";
+        if (const DWORD m = GetEnvironmentVariableA("LARP_DATA_DIR", text, sizeof text); m > 0 && m < sizeof text)
+            data = text;
+        for (const std::string& f : lmb)
+            if (file.empty() && is(f))
+                file = f, section = "controls", name = "Larp-More-Better";
+        if (file.empty() && is(data + "\\7952987A\\settings.ini"))
+            file = data + "\\7952987A\\settings.ini", section = "picture", name = "VODKA";
+    }
+    where = name;
+    int value = 0;
+    return !file.empty() && number_in(file, section, value) && value >= 50 && value <= 120 ? value : 0;
+}
+
 // The page in VISE's mods menu. Its functions are the first ones of vise-menu's own table (menu extension ABI 1.0).
 struct MenuTable {
     u32 size;
@@ -429,27 +713,83 @@ struct MenuTable {
     vise_status_t(VISE_CALL* unregister_submenu)(u64);
     vise_status_t(VISE_CALL* register_action)(const char*, const char*, const char*, void(VISE_CALL*)(void*), void*, u64*);
     vise_status_t(VISE_CALL* register_toggle)(const char*, const char*, const char*, int32_t, void(VISE_CALL*)(void*, int32_t), void*, u64*);
+    // 1.0 ends here
+    vise_status_t(VISE_CALL* unregister_item)(u64);
+    vise_status_t(VISE_CALL* set_toggle_state)(u64, int32_t);
+    int32_t(VISE_CALL* is_menu_open)(void); // 1.1
+    vise_status_t(VISE_CALL* register_int)(const char*, const char*, const char*, int32_t, int32_t, int32_t, int32_t, void(VISE_CALL*)(void*, int32_t), void*, u64*); // 1.2
+    vise_status_t(VISE_CALL* register_float)(const char*, const char*, const char*, float, float, float, float, void(VISE_CALL*)(void*, float), void*, u64*);
+    vise_status_t(VISE_CALL* register_list)(const char*, const char*, const char*, const char* const*, u32, int32_t, void(VISE_CALL*)(void*, int32_t), void*, u64*);
+    vise_status_t(VISE_CALL* register_header)(const char*, const char*, u64*);
+    vise_status_t(VISE_CALL* set_int)(u64, int32_t);
+    vise_status_t(VISE_CALL* set_float)(u64, float);
+    vise_status_t(VISE_CALL* set_list_index)(u64, int32_t);
+    vise_status_t(VISE_CALL* register_info)(const char*, const char*, const char*, u64*);
+    vise_status_t(VISE_CALL* set_info_text)(u64, const char*);
+    vise_status_t(VISE_CALL* set_label)(u64, const char*);
+    vise_status_t(VISE_CALL* set_description)(u64, const char*);
+    vise_status_t(VISE_CALL* set_visible)(u64, int32_t);
 };
-struct Item { std::string id, label, about; bool toggle, value; };
+constexpr size_t MENU_1_0 = offsetof(MenuTable, unregister_item);
+enum Kind { ACTION, TOGGLE, NUMBER, LIST, HEADER };
+struct Item { std::string id, label, about; Kind kind; int value, low, high; u64 handle; std::vector<std::string> options = {}; int page = 0; };
+static int g_adding, g_showing; // the page rows are added to, the one that is shown
 static std::string g_page[3];
 static std::deque<Item> g_items; // the menu keeps their addresses
 static const MenuTable* g_menu;
 static u64 g_page_handle;
-static bool g_menu_done;
+static bool g_menu_done, g_was_open;
 static std::mutex g_presses_lock;
-static std::vector<std::pair<std::string, bool>> g_presses; // the menu runs on another thread
+static std::vector<std::pair<const Item*, int>> g_presses; // the menu runs on another thread
 
-static void press(void* item, bool value)
+static void press(void* item, int value)
 {
     const std::lock_guard<std::mutex> lock(g_presses_lock);
-    g_presses.emplace_back(static_cast<Item*>(item)->id, value);
+    g_presses.emplace_back(static_cast<const Item*>(item), value);
 }
-static void VISE_CALL on_action(void* item) { press(item, true); }
-static void VISE_CALL on_toggle(void* item, int32_t value) { press(item, value != 0); }
+static void VISE_CALL on_action(void* item) { press(item, 1); }
+static void VISE_CALL on_value(void* item, int32_t value) { press(item, value); }
 
 void menu_begin(const char* id, const char* title, const char* about) { g_page[0] = id, g_page[1] = title, g_page[2] = about; }
-void menu_toggle(const char* id, const char* label, const char* about, bool value) { g_items.push_back({id, label, about, true, value}); }
-void menu_action(const char* id, const char* label, const char* about) { g_items.push_back({id, label, about, false, false}); }
+void menu_toggle(const char* id, const char* label, const char* about, bool value) { g_items.push_back({id, label, about, TOGGLE, value, 0, 1, 0, {}, g_adding}); }
+void menu_action(const char* id, const char* label, const char* about) { g_items.push_back({id, label, about, ACTION, 0, 0, 0, 0, {}, g_adding}); }
+void menu_number(const char* id, const char* label, const char* about, int value, int low, int high) { g_items.push_back({id, label, about, NUMBER, value, low, high, 0, {}, g_adding}); }
+void menu_list(const char* id, const char* label, const char* about, const std::vector<std::string>& options, int value) { g_items.push_back({id, label, about, LIST, value, 0, 0, 0, options, g_adding}); }
+void menu_header(const char* label) { g_items.push_back({"", label, "", HEADER, 0, 0, 0, 0, {}, g_adding}); }
+void menu_page(int page) { g_adding = page; }
+static bool full_menu() { return !g_menu || g_menu->size >= sizeof(MenuTable); }
+void menu_label(const char* id, const std::string& label)
+{
+    for (Item& i : g_items)
+        if (i.id == id && i.label != label) {
+            i.label = label;
+            if (i.handle && g_menu && full_menu())
+                g_menu->set_label(i.handle, label.c_str());
+        }
+}
+void menu_pick(const char* id, int value)
+{
+    for (Item& i : g_items)
+        if (i.id == id) {
+            i.value = value;
+            if (i.handle && g_menu && full_menu())
+                g_menu->set_list_index(i.handle, value);
+        }
+}
+void menu_go(int page) // VISE has no pages in pages: the rows of the others are hidden
+{
+    g_showing = page;
+    if (g_menu && full_menu())
+        for (const Item& i : g_items)
+            if (i.handle)
+                g_menu->set_visible(i.handle, i.page == page);
+}
+void menu_show(const char* id, bool value) // the switch as it is now, without a press
+{
+    for (const Item& i : g_items)
+        if (i.id == id && i.handle && g_menu && g_menu->size >= offsetof(MenuTable, is_menu_open))
+            g_menu->set_toggle_state(i.handle, value);
+}
 void menu_end() {}
 
 static void add_menu()
@@ -461,18 +801,34 @@ static void add_menu()
         return; // not loaded yet
     g_menu_done = true;
     const char* page = g_page[0].c_str();
-    if (menu->abi_major != 1 || menu->size < sizeof(MenuTable) || menu->register_submenu(page, g_page[1].c_str(), g_page[2].c_str(), &g_page_handle) != VISE_OK) {
+    if (menu->abi_major != 1 || menu->size < MENU_1_0 || menu->register_submenu(page, g_page[1].c_str(), g_page[2].c_str(), &g_page_handle) != VISE_OK) {
         log_line("[BC] menu: VISE did not take the page", VISE_LOG_WARN);
         return;
     }
     g_menu = menu;
     for (Item& i : g_items) {
-        u64 handle = 0;
-        const vise_status_t status = i.toggle ? menu->register_toggle(page, i.label.c_str(), i.about.c_str(), i.value, on_toggle, &i, &handle)
-                                              : menu->register_action(page, i.label.c_str(), i.about.c_str(), on_action, &i, &handle);
+        if ((i.page != 0 || i.id == "binds") && !full_menu())
+            continue;
+        vise_status_t status = VISE_ERR_NOT_SUPPORTED;
+        if (i.kind == TOGGLE)
+            status = menu->register_toggle(page, i.label.c_str(), i.about.c_str(), i.value, on_value, &i, &i.handle);
+        else if (i.kind == ACTION)
+            status = menu->register_action(page, i.label.c_str(), i.about.c_str(), on_action, &i, &i.handle);
+        else if (menu->size < sizeof(MenuTable)) // an older menu has no such rows
+            ;
+        else if (i.kind == HEADER)
+            status = menu->register_header(page, i.label.c_str(), &i.handle);
+        else if (i.kind == LIST) {
+            std::vector<const char*> options;
+            for (const std::string& o : i.options)
+                options.push_back(o.c_str());
+            status = menu->register_list(page, i.label.c_str(), i.about.c_str(), options.data(), static_cast<u32>(options.size()), i.value, on_value, &i, &i.handle);
+        } else
+            status = menu->register_int(page, i.label.c_str(), i.about.c_str(), i.value, i.low, i.high, 1, on_value, &i, &i.handle);
         if (status != VISE_OK)
             log_line("[BC] menu: '" + i.label + "' was not taken", VISE_LOG_WARN);
     }
+    menu_go(0);
     log_line("[BC] menu: ready");
 }
 
@@ -480,13 +836,19 @@ void menu_poll()
 {
     if (!g_menu_done && S.clock > 1)
         add_menu();
-    std::vector<std::pair<std::string, bool>> presses;
+    if (g_menu && full_menu()) { // it opens on the first page again
+        const bool open = g_menu->is_menu_open() != 0;
+        if (!open && g_was_open && g_showing != 0)
+            menu_go(0);
+        g_was_open = open;
+    }
+    std::vector<std::pair<const Item*, int>> presses;
     {
         const std::lock_guard<std::mutex> lock(g_presses_lock);
         presses.swap(g_presses);
     }
-    for (const auto& [id, value] : presses)
-        menu_event(id, value);
+    for (const auto& [item, value] : presses)
+        item->kind == NUMBER || item->kind == LIST ? menu_number_event(item->id, value) : menu_event(item->id, value != 0);
 }
 } // namespace host
 
@@ -711,6 +1073,191 @@ bool tick(double dt, void (*draw)())
 }
 } // namespace ui
 
+#include "game_font.hpp"
+
+// The row in the pause menu and its page. While the game is paused no script runs: choosing the row, the menu's own commands and the
+// picture come on other threads, so all of it is behind one lock, and what was changed waits for the next tick.
+namespace pause {
+static std::mutex g_lock;
+static page::Page g_page;
+static bool g_given, g_open, g_closing;
+static double g_shut_for;
+static page::Picture g_back, g_now;
+static std::vector<uint32_t> g_tiles; // VISE takes pictures of up to 1024 x 1024
+static std::vector<page::Event> g_events;
+static vise_handle_t g_row, g_hud;
+static bool g_in_menu, g_drawing;
+static std::chrono::steady_clock::time_point g_last;
+constexpr int TILE = 1024;
+static const char* const PADS[] = {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE", "LB", "RB", "LT", "RT", "L3", "R3", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"};
+
+static bool ready() { return font::g_state == 2; }
+
+static int32_t VISE_CALL on_select(void*, vise_handle_t entry)
+{
+    {
+    const std::lock_guard<std::mutex> lock(g_lock);
+    if (!g_given || !ready() || g_open)
+        return 1;
+    page::g_font = &font::g_atlas;
+    g_page.before = ~0u, g_page.wants_out = false, g_page.done_all = true;
+    g_page.show(0);
+    g_open = true, g_closing = false, g_last = std::chrono::steady_clock::now();
+    }
+    g_api->set_pause_page_active(g_api->ctx, entry, 1);
+    log_line("[BC] pause page: open");
+    return 1; // not the settings of the game, whose row this one is made from
+}
+static int32_t VISE_CALL on_command(void*, vise_handle_t, const vise_pause_command_v1*) { return 1; } // the menu behind it stays as it is
+
+static page::Input read_input()
+{
+    vise::luau::request_pad_polling();
+    vise::luau::poll_pad_backend(); // no tick does it now
+    page::Input in;
+    for (const char* p : PADS)
+        if (host::pad_down(p) && in.pad.empty())
+            in.pad = p;
+    in.key = host::pressed_key();
+    const double x = host::pad_axis("LX"), y = host::pad_axis("LY");
+    const auto key = [](const char* k) { return host::key_down(k); };
+    const auto is = [&](page::Press what, bool down) { in.held |= down ? what : 0; };
+    is(page::UP, host::pad_down("DPAD_UP") || y > 0.6 || key("UP")), is(page::DOWN, host::pad_down("DPAD_DOWN") || y < -0.6 || key("DOWN"));
+    is(page::LEFT, host::pad_down("DPAD_LEFT") || x < -0.6 || key("LEFT")), is(page::RIGHT, host::pad_down("DPAD_RIGHT") || x > 0.6 || key("RIGHT"));
+    is(page::ACCEPT, host::pad_down("CROSS") || key("ENTER")), is(page::BACK, host::pad_down("CIRCLE") || host::pad_down("START") || key("ESCAPE") || key("BACKSPACE"));
+    is(page::ONE, host::pad_down("SQUARE") || key("X")), is(page::ALL, host::pad_down("TRIANGLE") || key("F"));
+    is(page::PREVIOUS, host::pad_down("LB") || key("Q")), is(page::NEXT, host::pad_down("RB") || key("E"));
+    return in;
+}
+
+static void clear_tiles(const vise_draw_api_v1* draw)
+{
+    for (const uint32_t t : g_tiles)
+        draw->destroy_canvas(draw->ctx, t);
+    g_tiles.clear();
+    g_now = {}, g_back = {};
+}
+
+// True when the menu gets the buttons back: told to VISE without the lock, as it has one of its own.
+static bool draw_page(const vise_draw_api_v1* draw)
+{
+    try {
+        const std::lock_guard<std::mutex> lock(g_lock);
+        if (!g_open) {
+            if (!g_tiles.empty())
+                clear_tiles(draw);
+            return false;
+        }
+        const auto at = std::chrono::steady_clock::now();
+        const double dt = std::min(0.1, std::chrono::duration<double>(at - g_last).count());
+        g_last = at;
+        const page::Input in = read_input();
+        if (g_closing) { // the menu gets the buttons back once they are up: else it would close as well
+            g_shut_for = in.held ? 0 : g_shut_for + dt;
+            if (g_shut_for > 0.15) {
+                g_open = false;
+                log_line("[BC] pause page: closed, " + std::to_string(g_events.size()) + " changes");
+                return true;
+            }
+            return false;
+        }
+        g_page.step(dt, in);
+        for (page::Event& e : g_page.events) {
+            g_events.erase(std::remove_if(g_events.begin(), g_events.end(), [&](const page::Event& old) { return old.id == e.id && old.kind == e.kind; }), g_events.end());
+            g_events.push_back(e);
+        }
+        g_page.events.clear();
+        if (g_page.wants_out) {
+            g_closing = true, g_shut_for = 0;
+            return false;
+        }
+        // the picture: in the size of the screen, or as much of it as fits in VISE's 16 pieces
+        const double shrink = std::max({1.0, draw->viewport_width / 4096.0, draw->viewport_height / 3072.0});
+        const int w = static_cast<int>(draw->viewport_width / shrink), h = static_cast<int>(draw->viewport_height / shrink);
+        if (w < 320 || h < 200)
+            return false;
+        const int across = (w + TILE - 1) / TILE, down = (h + TILE - 1) / TILE;
+        if (g_now.w != w || g_now.h != h || g_tiles.empty()) {
+            const auto from = std::chrono::steady_clock::now();
+            clear_tiles(draw);
+            g_back.w = w, g_back.h = h, g_back.k = h / 1080.0, g_back.px.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+            page::backdrop(g_back);
+            g_now = g_back;
+            for (int i = 0; i < across * down; i++)
+                g_tiles.push_back(draw->create_canvas(draw->ctx, static_cast<uint32_t>(std::min(TILE, w - i % across * TILE)), static_cast<uint32_t>(std::min(TILE, h - i / across * TILE))));
+            g_page.changed = true;
+            log_line("[BC] pause page: " + std::to_string(w) + "x" + std::to_string(h) + ", made in " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count()) + " ms" + (std::count(g_tiles.begin(), g_tiles.end(), 0u) ? ", VISE has no room for it" : ""));
+        }
+        if (g_page.changed) {
+            g_page.changed = false;
+            g_page.draw(g_now, g_back);
+            for (int i = 0; i < across * down; i++) {
+                const int x = i % across * TILE, y = i / across * TILE;
+                const size_t row = static_cast<size_t>(w) * 4, from = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4, high = static_cast<size_t>(std::min(TILE, h - y));
+                draw->update_canvas(draw->ctx, g_tiles[static_cast<size_t>(i)], reinterpret_cast<const uint8_t*>(g_now.px.data()) + from, row * (high - 1) + static_cast<size_t>(std::min(TILE, w - x)) * 4, static_cast<uint32_t>(row));
+            }
+        }
+        for (int i = 0; i < across * down; i++) {
+            const int x = i % across * TILE, y = i / across * TILE;
+            draw->draw_canvas(draw->ctx, g_tiles[static_cast<size_t>(i)], static_cast<float>(x * shrink), static_cast<float>(y * shrink), static_cast<float>(std::min(TILE, w - x) * shrink), static_cast<float>(std::min(TILE, h - y) * shrink), 1, 1, 1, 1);
+        }
+        return false;
+    } catch (...) {
+        g_open = false;
+        return true;
+    }
+}
+static void VISE_CALL on_draw(void*, const vise_draw_api_v1* draw)
+{
+    if (draw_page(draw))
+        g_api->set_pause_page_active(g_api->ctx, g_row, 0);
+}
+
+// Once the font is there. What VISE doesn't have leaves everything in its own menu, as before.
+static std::string add()
+{
+    if (g_in_menu)
+        return "";
+    int32_t rows = 0, overlay = 0;
+    if (g_api->abi_minor < 10 || g_api->size < offsetof(vise_host_api_v1, set_pause_page_active) + sizeof(void*)
+        || g_api->query_capability(g_api->ctx, view_of("pause_menu"), &rows) != VISE_OK || !rows || g_api->query_capability(g_api->ctx, view_of("overlay_draw"), &overlay) != VISE_OK || !overlay)
+        return "this VISE has no rows for the pause menu, or draws nothing";
+    static const std::string label = "Better Crims";
+    vise_pause_entry_desc_v1 row{};
+    row.size = sizeof row, row.flags = VISE_PAUSE_ENTRY_FLAG_TOP_LEVEL, row.label = view_of(label), row.on_select = on_select, row.on_command = on_command;
+    row.icon_kind = VISE_PAUSE_ICON_STOCK, row.icon_index = 5;
+    if (!g_drawing && g_api->register_hud(g_api->ctx, on_draw, nullptr, &g_hud) != VISE_OK)
+        return "VISE draws nothing";
+    g_drawing = true;
+    if (const vise_status_t status = g_api->register_pause_entry(g_api->ctx, &row, &g_row); status != VISE_OK)
+        return "VISE did not take the row (" + std::to_string(static_cast<int>(status)) + ")";
+    g_in_menu = true;
+    return "in the pause menu";
+}
+
+static void stop()
+{
+    if (g_in_menu)
+        g_api->unregister_pause_entry(g_api->ctx, g_row);
+    if (g_drawing)
+        g_api->unregister_hud(g_api->ctx, g_hud);
+    g_in_menu = g_drawing = false;
+}
+} // namespace pause
+
+void host::page_give(std::vector<page::Tab> tabs, bool xbox, bool keys)
+{
+    const std::lock_guard<std::mutex> lock(pause::g_lock);
+    if (pause::g_open || !pause::g_events.empty())
+        return; // it is being changed there
+    pause::g_page.tabs = std::move(tabs), pause::g_page.xbox = xbox, pause::g_page.keys = keys, pause::g_given = true;
+}
+std::vector<page::Event> host::page_events()
+{
+    const std::lock_guard<std::mutex> lock(pause::g_lock);
+    return std::exchange(pause::g_events, {});
+}
+
 // the plugin --------------------------------------------------------------------------------------
 
 static void VISE_CALL on_tick(void*, double dt)
@@ -726,6 +1273,16 @@ static void VISE_CALL on_tick(void*, double dt)
         vise::luau::request_pad_polling();
         vise::luau::poll_pad_backend();
         mod_tick(dt);
+        static double clock = 0, next = 6;
+        static int tries = 0, state = 0;
+        clock += dt;
+        if ((font::g_state == 0 || font::g_state == 3) && tries < 4 && clock >= next)
+            next = clock + 20, tries++, state = 1, font::start();
+        if (font::g_state != state && (state = font::g_state) >= 2) {
+            log_line(std::string("[BC] font: ") + (state == 2 ? "ready, " : "no, ") + font::g_why);
+            if (state == 2)
+                log_line("[BC] pause page: " + pause::add());
+        }
     } catch (const std::exception& e) {
         log_line(std::string("[BC] stopped: ") + e.what(), VISE_LOG_ERROR);
         g_api->unregister_tick(g_api->ctx, g_tick);
@@ -783,6 +1340,10 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     host->unregister_tick(host->ctx, g_tick);
     if (host::g_menu)
         host::g_menu->unregister_submenu(host::g_page_handle);
+    host::lens::stop();
+    host::smash::stop();
+    pause::stop();
+    font::stop();
     patch::g_stop = true;
     if (patch::g_worker.joinable())
         patch::g_worker.join();

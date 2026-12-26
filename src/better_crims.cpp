@@ -26,6 +26,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,6 +97,8 @@ using Color = std::array<double, 4>; // r, g, b in 0..255, a in 0..1
 constexpr double NO_TURN = 1e9;
 
 // What the mod needs from outside itself.
+#include "pause_page.hpp"
+
 namespace host {
 bool available();
 bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out, std::string& why);
@@ -122,7 +125,28 @@ bool slowest(std::string& text);
 void menu_begin(const char* id, const char* title, const char* about);
 void menu_toggle(const char* id, const char* label, const char* about, bool value);
 void menu_action(const char* id, const char* label, const char* about);
+void menu_number(const char* id, const char* label, const char* about, int value, int low, int high);
+void menu_show(const char* id, bool value);
+void menu_page(int page); // the rows that follow belong to it; 0 is there when the menu opens
+void menu_list(const char* id, const char* label, const char* about, const std::vector<std::string>& options, int value);
+void menu_header(const char* label);
+void menu_label(const char* id, const std::string& label);
+void menu_pick(const char* id, int value);
+void menu_go(int page);
+bool any_key(); // any key or mouse button at all
+std::string pressed_key(); // the name of one that is down, "" for none
 void menu_end();
+std::string fov(double across);
+std::string fov_seen();
+// The swing of a smash: this ped gets the one asked for, whatever the game picks, and also when it picks none.
+struct Swings { u32 asked = 0, found = 0, given = 0, last = 0; };
+std::string swings_start();
+// The page in the pause menu (pause_page.hpp). It has its own copy of the settings and says what was changed when the game goes on.
+void page_give(std::vector<page::Tab> tabs, bool xbox, bool keys);
+std::vector<page::Event> page_events();
+void swings_for(u64 ped, u32 action); // ped 0: nobody
+Swings swings();
+int launcher_fov(std::string& where);
 void menu_poll();
 } // namespace host
 
@@ -143,7 +167,7 @@ void plain(const std::string& text, double left, double top, double size, const 
 void label(const std::string& text, double left, double top, double size); // like the words of a hint, from the left
 } // namespace ui
 
-constexpr const char* VERSION = "1.9.20-rc.1";
+constexpr const char* VERSION = "1.10.0";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -288,7 +312,7 @@ struct Robbing {
     bool ours = false, intact = false; // the game's task is at this case, not still at the one before; its glass was never broken
     double got = NEVER, moved = NEVER, grab_at = NEVER, reach = NEVER; // when it was, when they first walked, when the grab they are at began
     // The way to the other cases, measured while they are busy with this one, so that the next is known when they are done.
-    struct Leg { double front = -1, back = -1; bool over_front = false, over_back = false; }; // metres to walk to each side of the case, -1 is not known, FAR no way
+    struct Leg { double front = -1, back = -1; bool over_front = false, over_back = false; double around_front = -1, around_back = -1; }; // metres to walk to each side of the case, -1 is not known, FAR no way
     std::map<std::pair<int, int>, Leg> legs = {};
     std::vector<std::pair<std::pair<int, int>, bool>> to_ask = {}; // case, from behind
     int asked = -1; // the game's number for the path it is looking for
@@ -296,14 +320,23 @@ struct Robbing {
     std::array<float, 4> asked_to = {};
     bool planned = false;
     int capped = 0; // how fast they may walk now
-    // Over what stands in the way instead of around it. 0 not, 1 running at it, 2 climbing.
+    // Over what stands in the way instead of around it. 0 not, 1 running at it, 2 climbing, 3 across the top and down.
     int hop = 0;
     double hop_from = 0;
-    std::array<float, 4> hop_at = {}, hop_to = {}; // where it begins, and the place behind it
-    bool climbed = false;
+    std::array<float, 4> hop_at = {}; // where it begins
+    std::array<double, 2> hop_way = {}; // straight across it
+    double hop_deep = 0.8, hop_floor = 0; // how deep it is, and how high their hips are when they stand on the floor
+    double swung = NEVER; // since when they swing at the glass
+    host::Swings before = {}; // of this case
+    bool climbed = false, turned = false, calm = false;
+    double hop_look = 0; // when to look again if they can climb
+    double turning = NEVER; // to the case, before they start on it
     int climbs = 0; // tries
     std::set<std::pair<int, int>> hopped = {}; // once for each case
-    u32 swing = 0; // the melee action of their smash
+    double up = 0, stand = 1; // of this case: metres above their hips, from where they stand for it
+    std::array<float, 2> case_at = {};
+    u32 swing = 0; // the one for it
+    bool broke = false; // its glass, by a swing
     bool planned_way = false; // the way to it was measured, so there is one
     std::map<u64, double> through = {}; // who they can walk through, since
     double swapping = NEVER; // since when the loot tells them to take a new bag, because theirs is full
@@ -312,12 +345,21 @@ struct Robbing {
 };
 
 struct State {
+    std::array<std::string, 6> pads, keys; // the button and key for each order
+    int asking = -1; // the order the menu waits for a key for
+    double asking_from = 0, asked_at = -10, note_until = 0;
+    std::string asking_note; // instead of the button, for a moment: why it wasn't taken
+    int noted_for = -1;
+    double next_page = 0;
+    std::string page_told; // what the page in the pause menu knows
+    bool asking_free = false; // the key that chose the row is up again
     std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}, {"first", false}, {"seat", false}, {"rob", false}, {"debug", false}}; // off until you turn them on
     bool r3_down = true; // R3 while aiming
     int look = THIRD;
     bool optic = false;
     double aimed = NEVER, leave_first = NEVER, click_till = NEVER;
     bool wall = false; // right in front of you in first person: you can't shoot
+    double next_fov = 0;
     double next_wall = 0;
     double next_watch = 0; // of your partner's bags
     struct RushHint { bool on; };
@@ -326,6 +368,7 @@ struct State {
     struct Side { u64 at; std::array<float, 2> was, is; std::pair<int, int> of; };
     std::optional<Side> side; // the place for a case, turned to the other side of it
     int no_wall = 0;
+    double third_by = NEVER; // by when it should be third person
     double l3_at = NEVER, r3_at = NEVER, click_at = NEVER, tap_from = NEVER; // left stick with the right one is Focus, not a click for the view
     bool game_down = false, blocking = false;
     double clock = 0;
@@ -691,8 +734,19 @@ static void choose(u32 character, int slot, u32 weapon)
 }
 
 // Triangle on a PlayStation pad, Y on an Xbox pad, F on the keyboard (VODKA's key for that button).
-constexpr const char *BUTTON = "TRIANGLE", *KEY = "F", *EQUIP_BUTTON = "DPAD_LEFT", *EQUIP_KEY = "LEFT";
-static const char* const KEYS[] = {"LEFT", "W", "A", "S", "D", "F", "Q", "E", "TAB", "SPACE", "SHIFT", "MOUSE1", "MOUSE2"};
+// Every one of them can be changed in the menu. Without a key of its own an order listens to the controller alone; the launchers
+// make controller buttons of the keyboard and mouse, so there it is the key you have for that button.
+enum Act { PREFER, EQUIP, VIEW, SEAT, ROB, RUSH, ACTS };
+struct Bind { const char *id, *name, *pad, *key; std::vector<const char*> pads; };
+static const std::vector<const char*> ALL_PADS = {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE", "LB", "RB", "LT", "RT", "L3", "R3", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"};
+static const Bind BINDS[ACTS] = {
+    {"prefer", "Set preferred gun", "TRIANGLE", "F", ALL_PADS},
+    {"equip", "Quick equip", "DPAD_LEFT", "LEFT", ALL_PADS},
+    {"view", "First person", "R3", "", ALL_PADS},
+    {"seat", "Passenger seat", "LT", "", {"LT", "RT", "L3", "R3"}}, // the others give the game's own orders in that menu
+    {"rob", "Rob the place", "RT", "", {"LT", "RT", "L3", "R3"}},
+    {"rush", "Rush", "RT", "", ALL_PADS},
+};
 static const char* const PAD[] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"};
 // What the game could do with D-pad left in its wheel. Which one it is isn't in the files, so the log says it.
 static const char* const WHEEL_ACTIONS[] = {"TRAY_LEFT", "TOGGLE_FLASHLIGHT", "TOGGLE_SUPPRESSOR", "CHANGE_AMMO", "TOGGLE_STATS_ALT", "DROP_TARGET", "ENTER_MODIFY_MODE"};
@@ -704,7 +758,7 @@ static std::string shown_button()
         return S.button;
     S.next_device = S.clock + 0.1;
     // Keys first: VODKA also turns keys into pad buttons. The right stick isn't asked: it can be the mouse.
-    if (std::any_of(std::begin(KEYS), std::end(KEYS), host::key_down))
+    if (host::any_key())
         S.on_keys = 1, S.last_key = S.clock;
     else if (S.clock - S.last_key > 0.3 && (std::any_of(std::begin(PAD), std::end(PAD), host::pad_down) || std::abs(host::pad_axis("LX")) > 0.3 || std::abs(host::pad_axis("LY")) > 0.3))
         S.on_keys = 0;
@@ -713,6 +767,59 @@ static std::string shown_button()
     S.button = S.on_keys == 1 || pad == "none" ? "key" : pad == "xbox" || pad == "nintendo" ? "y" : "triangle";
     status("button", S.button + " (pad " + pad + ", " + host::pad_about() + ")");
     return S.button;
+}
+
+static bool own_key(Act act) { return !S.keys[act].empty() && (S.on_keys == 1 || S.button == "key"); }
+
+// Is the button or key for this down? With a key of your own the button that the launcher makes of other keys doesn't count.
+static bool is_down(Act act)
+{
+    const std::string& key = S.keys[act];
+    if (!key.empty() && host::key_down(key.c_str()))
+        return true;
+    return !(S.on_keys == 1 && !key.empty()) && host::pad_down(S.pads[act].c_str());
+}
+static bool uses(Act act, const char* pad) { return !own_key(act) && S.pads[act] == pad; }
+
+// The words for a button or key: on the screen short, in the menu for every controller.
+static std::string key_words(const std::string& key)
+{
+    static const std::map<std::string, std::string> WORDS = {{"MOUSE1", "LMB"}, {"MOUSE2", "RMB"}, {"MOUSE3", "MMB"}, {"MOUSE4", "M4"}, {"MOUSE5", "M5"}, {"PAGEUP", "PGUP"}, {"PAGEDOWN", "PGDN"}, {"CAPSLOCK", "CAPS"}};
+    const auto at = WORDS.find(key);
+    return at == WORDS.end() ? key : at->second;
+}
+static std::string pad_words(const std::string& pad, bool xbox)
+{
+    static const std::map<std::string, std::pair<const char*, const char*>> WORDS = {{"TRIANGLE", {"TRIANGLE", "Y"}}, {"CIRCLE", {"CIRCLE", "B"}}, {"CROSS", {"CROSS", "A"}}, {"SQUARE", {"SQUARE", "X"}},
+        {"LB", {"L1", "LB"}}, {"RB", {"R1", "RB"}}, {"LT", {"L2", "LT"}}, {"RT", {"R2", "RT"}}, {"L3", {"L3", "LS"}}, {"R3", {"R3", "RS"}},
+        {"DPAD_UP", {"UP", "UP"}}, {"DPAD_DOWN", {"DOWN", "DOWN"}}, {"DPAD_LEFT", {"LEFT", "LEFT"}}, {"DPAD_RIGHT", {"RIGHT", "RIGHT"}}};
+    const auto at = WORDS.find(pad);
+    return at == WORDS.end() ? pad : xbox ? at->second.second : at->second.first;
+}
+static std::string words_for(Act act) { return own_key(act) ? key_words(S.keys[act]) : pad_words(S.pads[act], S.button != "triangle"); }
+
+// The picture for draw_hint, "=words" when there is none.
+static std::string picture_for(Act act)
+{
+    if (S.button == "key" && !S.keys[act].empty())
+        return S.keys[act] == "LEFT" ? "left_key" : "=" + key_words(S.keys[act]);
+    const std::string& pad = S.pads[act];
+    if (S.button == "triangle")
+        return pad == "TRIANGLE" ? "triangle" : pad == "DPAD_LEFT" ? "ps_left" : "=" + pad_words(pad, false);
+    static const std::map<std::string, const char*> PICTURES = {{"TRIANGLE", "btn_y"}, {"CIRCLE", "btn_b"}, {"CROSS", "btn_a"}, {"SQUARE", "btn_x"}, {"DPAD_LEFT", "btn_dpad_left"}, {"DPAD_RIGHT", "btn_dpad_right"}, {"DPAD_UP", "btn_dpad_up"}, {"DPAD_DOWN", "btn_dpad_down"}};
+    const auto at = PICTURES.find(pad);
+    return at == PICTURES.end() ? "=" + pad_words(pad, true) : at->second;
+}
+
+static void read_binds()
+{
+    for (int i = 0; i < ACTS; i++) {
+        const Bind& b = BINDS[i];
+        std::string is;
+        const bool known = host::get(std::string("pad_") + b.id, is) && std::any_of(b.pads.begin(), b.pads.end(), [&](const char* p) { return is == p; });
+        S.pads[i] = known ? is : b.pad;
+        S.keys[i] = host::get(std::string("key_") + b.id, is) ? is : b.key; // "" is a choice too
+    }
 }
 
 // When a wheel opens, the game puts long guns that are new on you in its tiles: left before bottom, in the order of the
@@ -809,8 +916,7 @@ static void sync_wheel()
         return;
     }
     const std::string button = shown_button();
-    const bool set = host::pad_down(BUTTON) || host::key_down(KEY);
-    const bool equip = host::pad_down(EQUIP_BUTTON) || host::key_down(EQUIP_KEY);
+    const bool set = is_down(PREFER), equip = is_down(EQUIP);
     const bool set_pressed = set && !S.set_down, equip_pressed = equip && !S.equip_down;
     S.set_down = set, S.equip_down = equip;
     if (S.clock < S.next_wheel && !(set_pressed || equip_pressed))
@@ -898,6 +1004,15 @@ constexpr double ROW_TOP = 1029, ROW_LEFT = 885;
 // the next one ends.
 static double draw_hint(const char* text, double right, const std::string& picture, bool lit, double top = ROW_TOP)
 {
+    if (picture[0] == '=') { // no picture: its name on a cap, as wide as it needs
+        const std::string words = picture.substr(1);
+        const double wide = words.size() < 3 ? 28 : 14 + 9.5 * static_cast<double>(words.size()), y = top + 9;
+        const double left = ui::hint("", text, !lit, right + 30 - wide, top);
+        ui::round_rect(right - wide - 1, y - 14, wide, 28, 6, INK);
+        ui::round_rect(right - wide + 1, y - 12, wide - 4, 24, 4, lit ? WHITE : OFF);
+        ui::text(words, right - wide / 2 - 1, y - 7, ui::cap_size(14), INK);
+        return left;
+    }
     const double left = ui::hint(picture.c_str(), text, !lit, right, top);
     const double x = right - 15, y = top + 9;
     const Color& color = lit ? WHITE : OFF;
@@ -911,12 +1026,10 @@ static double draw_hint(const char* text, double right, const std::string& pictu
             const double h = (t.base - t.top) * 32 / 20;
             ui::shape("tri_down", x - t.half, y + (t.top + t.base - h) / 2, t.half * 2, h, t.c, 180);
         }
-    } else if (picture == "key" || picture == "left_key") {
+    } else if (picture == "left_key") {
         ui::round_rect(x - 14, y - 14, 28, 28, 6, INK);
         ui::round_rect(x - 12, y - 12, 24, 24, 4, color);
-        if (picture == "key") {
-            ui::text(KEY, x, y - 7, ui::cap_size(14), INK);
-        } else {
+        {
             ui::line(x - 7, y, x + 7, y, 2.2, INK);
             ui::shape("chevron_left", x - 13, y - 8, 16, 16, INK); // not two sloping lines, see the triangle
         }
@@ -949,9 +1062,8 @@ static void draw_wheel()
     if (!v.trunk)
         return;
     const char* words = v.equip == "done" ? "EQUIPPED" : v.equip == "queued" ? "EQUIPS WHEN YOU CLOSE" : "QUICK EQUIP";
-    const char* dpad = v.button == "key" ? "left_key" : v.button == "y" ? "btn_dpad_left" : "ps_left";
-    const double left = draw_hint(words, ui::width() - ROW_LEFT, dpad, v.equip == "ready");
-    draw_hint(v.preferred ? "CLEAR PREFERRED" : "SET AS PREFERRED", left, v.button == "y" ? "btn_y" : v.button, v.longgun);
+    const double left = draw_hint(words, ui::width() - ROW_LEFT, picture_for(EQUIP), v.equip == "ready");
+    draw_hint(v.preferred ? "CLEAR PREFERRED" : "SET AS PREFERRED", left, picture_for(PREFER), v.longgun);
     if (v.slot != 0 && v.preferred) {
         const std::string text = "PREFERRED FOR SLOT " + std::to_string(v.slot);
         const double size = ui::cap_size(15), middle = ui::width() / 2;
@@ -965,22 +1077,20 @@ static void draw_wheel()
 static void draw_debug();
 static void draw_all()
 {
+    // The game draws only so many pieces in a frame, and leaves out the last ones: with a long way on the screen the debug view
+    // took them all, and this row was gone (seen in game). So that view comes last, and in it the trail.
+    const struct Last { ~Last() { draw_debug(); } } last;
     draw_wheel();
-    draw_debug();
     if (S.rush_hint)
     { // over HAND OVER BAG, in line with it: its button is 54 from the edge, at 969 (measured in a picture)
-        const double x = ui::width() - 54, y = 917;
-        ui::hint("", S.rush_hint->on ? "SLOW DOWN" : "RUSH", false, x + 17, y - 9.5);
-        ui::round_rect(x - 17, y - 14, 34, 28, 7, INK);
-        ui::round_rect(x - 15, y - 12, 30, 24, 5, WHITE);
-        ui::text(S.button == "y" ? "RT" : "R2", x, y - 7, ui::cap_size(14), INK);
+        draw_hint(S.rush_hint->on ? "SLOW DOWN" : "RUSH", ui::width() - 54 + 16, "=" + words_for(RUSH), true, 924 - 9.5);
     }
     if (!S.draw_prompt || S.prompt == 0)
         return;
     const double x = ui::width() - 249, y = 935; // over the two faces, in line with the R1 beside them
     ui::round_rect(x - 17, y - 14, 34, 28, 7, INK);
     ui::round_rect(x - 15, y - 12, 30, 24, 5, WHITE);
-    ui::text(S.button == "triangle" ? "L2" : "LT", x, y - 7, ui::cap_size(14), INK);
+    ui::text(words_for(SEAT), x, y - 7, ui::cap_size(words_for(SEAT).size() > 3 ? 9 : 14), INK);
     ui::label(S.prompt_words, x + 24, y - 8.5, ui::cap_size(17));
 }
 
@@ -2641,9 +2751,141 @@ static void sync_boot(Handle my_ped, std::optional<Handle> partner_ped)
 
 // menu ------------------------------------------------------------------------------------------
 
+// The first person FOV: the launcher's, when it has one and you want that, else the number in the menu.
+constexpr int GAME_FOV = 84; // the game's own, across a 16:9 screen
+
+static int own_fov()
+{
+    std::string text;
+    const int is = host::get("fov", text) ? std::atoi(text.c_str()) : 0;
+    return is >= 60 && is <= 120 ? is : GAME_FOV;
+}
+
+static void sync_fov()
+{
+    if (S.clock < S.next_fov)
+        return;
+    S.next_fov = S.clock + 1;
+    std::string where;
+    const int theirs = host::get("fov_alone") ? 0 : host::launcher_fov(where);
+    const int want = theirs ? theirs : own_fov();
+    const std::string why = host::fov(want == GAME_FOV ? 0 : want);
+    status("fov", fmt("%d degrees, %s%s%s", want, theirs ? ("from " + where).c_str() : want == GAME_FOV ? "the game's own" : "from the menu", why.empty() ? "" : ", but ", why.c_str()));
+    if (const std::string seen = host::fov_seen(); !seen.empty())
+        status("fov seen", seen);
+}
+
+static std::string pad_name(const std::string& pad) // for the menu: on every controller
+{
+    const std::string one = pad_words(pad, false), other = pad_words(pad, true);
+    return one == other ? "D-pad " + one : one + " / " + other;
+}
+static std::string bind_row(int act)
+{
+    return std::string(BINDS[act].name) + ": " + (S.asking == act ? "press any button or key" : !S.asking_note.empty() && S.noted_for == act ? S.asking_note : pad_name(S.pads[act]) + (S.keys[act].empty() ? "" : ", key " + S.keys[act]));
+}
+
+static void show_binds()
+{
+    for (int i = 0; i < ACTS; i++)
+        host::menu_label((std::string("bind_") + BINDS[i].id).c_str(), bind_row(i));
+}
+
+// Shown at the same time, so they can't share a button or key: which other one has it? ACTS for none.
+static int clash(int act, const std::string& is, bool key)
+{
+    for (const auto& [a, b] : {std::pair{SEAT, ROB}, std::pair{PREFER, EQUIP}})
+        if (act == a || act == b)
+            if (const int other = act == a ? b : a; (key ? S.keys[other] : S.pads[other]) == is)
+                return other;
+    return ACTS;
+}
+
+static void save_bind(int act, const std::string& is, bool key)
+{
+    (key ? S.keys : S.pads)[act] = is;
+    host::set(std::string(key ? "key_" : "pad_") + BINDS[act].id, is);
+    S.l2_number = S.r2_number = 0;
+    say(fmt("buttons: %s is %s %s", BINDS[act].name, key ? "key" : "button", is.empty() ? "none" : is.c_str()));
+}
+
+// A row was chosen: the next button, key or mouse button you press is it. Nothing else changes. Escape leaves it, Backspace makes
+// this one as it was at first.
+static void ask_key()
+{
+    if (!S.asking_note.empty() && S.clock > S.note_until)
+        S.asking_note.clear(), show_binds();
+    if (S.asking < 0)
+        return;
+    const std::string key = host::pressed_key(); // first: the launchers also make a button of a key
+    std::string pad;
+    if (key.empty())
+        for (const char* p : ALL_PADS)
+            if (host::pad_down(p)) {
+                pad = p;
+                break;
+            }
+    if (key.empty() && pad.empty())
+        S.asking_free = true;
+    const bool late = S.clock - S.asking_from > 10;
+    if (!late && ((key.empty() && pad.empty()) || !S.asking_free))
+        return;
+    const int act = S.asking;
+    const Bind& b = BINDS[act];
+    S.asking = -1, S.asked_at = S.clock;
+    if (!late && key == "BACKSPACE") {
+        host::remove(std::string("pad_") + b.id), host::remove(std::string("key_") + b.id);
+        S.l2_number = S.r2_number = 0;
+        read_binds();
+    } else if (!late && key != "ESCAPE") {
+        const bool is_key = !key.empty();
+        const std::string& is = is_key ? key : pad;
+        const int other = clash(act, is, is_key);
+        if (other != ACTS)
+            S.asking_note = "taken by " + std::string(BINDS[other].name);
+        else if (!is_key && std::none_of(b.pads.begin(), b.pads.end(), [&](const char* p) { return is == p; }))
+            S.asking_note = "only L2, R2, L3 or R3 work here";
+        else
+            save_bind(act, is, is_key);
+        S.noted_for = act, S.note_until = S.clock + 3;
+    }
+    show_binds();
+}
+
+static void menu_number_event(const std::string& id, int value)
+{
+    if (id != "fov")
+        return;
+    host::set("fov", std::to_string(value));
+    S.next_fov = 0;
+    std::string where;
+    if (!host::get("fov_alone") && host::launcher_fov(where)) // you want this number, not theirs
+        host::set("fov_alone", true), host::menu_show("fov_launcher", false);
+}
+
 static void menu_event(const std::string& id, bool value)
 {
-    if (id == "dress") {
+    for (int i = 0; i < ACTS; i++)
+        if (id == std::string("bind_") + BINDS[i].id) {
+            if (S.asking >= 0 || S.clock - S.asked_at < 0.4)
+                return; // the button you press for it can also be the one that chooses a row
+            S.asking = i, S.asking_note.clear(), S.asking_from = S.clock, S.asking_free = false;
+            return show_binds();
+        }
+    if (id == "binds" || id == "binds_back") {
+        S.asking = -1;
+        show_binds();
+        host::menu_go(id == "binds");
+    } else if (id == "binds_reset") {
+        for (const Bind& b : BINDS)
+            host::remove(std::string("pad_") + b.id), host::remove(std::string("key_") + b.id);
+        S.asking = -1, S.l2_number = S.r2_number = 0;
+        read_binds(), show_binds();
+        say("buttons: as they were");
+    } else if (id == "fov_launcher") {
+        host::set("fov_alone", !value);
+        S.next_fov = 0;
+    } else if (id == "dress") {
         S.forced = true, S.broken["clothes"] = false;
     } else if (id == "bag") {
         S.forced_bag = true, S.broken["loot"] = false;
@@ -2657,9 +2899,86 @@ static void menu_event(const std::string& id, bool value)
     }
 }
 
+// The same settings for the page in the pause menu. Told again when something changed.
+static void give_page()
+{
+    using page::HEADER; using page::SWITCH; using page::SLIDER; using page::BUTTON;
+    const auto on = [](const char* id, const char* label, const char* about) { return page::Row{SWITCH, id, label, about, S.on[id], 0, 1, 0}; };
+    page::Tab partner{"Partner", {
+        {HEADER, "", "Guns and clothes", ""},
+        on("trunk", "Take long guns from the trunk", "Your partner takes out the gun you set for that slot. Play as them and use Set preferred gun in the trunk wheel to choose it. Quick equip takes out your own."),
+        on("clothes", "Change out of known clothes", "When you change at your vehicle into clothes the police don't recognise, and they know your partner's, your partner puts on a saved outfit they don't."),
+        on("always", "Always change with you", "Your partner changes every time you do at your vehicle, also when their own clothes are fine. Works with or without the switch above."),
+        on("masks", "Hat and glasses with a gaiter", "You put on a full mask, your partner a gaiter or bandana: they also put on the hat and glasses they wore last. You take your mask off: all of theirs comes off."),
+        {HEADER, "", "Bags", ""},
+        on("loot", "Hand over full bags", "The moment you fill your stash bag, you hand it to your partner. Not in missions."),
+        on("boot", "Partner stows bags too", "When you put a stash bag in the boot, your partner puts theirs in as well."),
+        {HEADER, "", "Orders", ""},
+        on("seat", "Passenger seat", "Your partner's menu gets an order: they get into the passenger seat of the car you stand next to, or else the last one you used, and wait for you. Not in missions."),
+        on("rob", "Rob the place", "Your partner's menu gets an order in stores: they smash the cases and fill their bag until nothing is left, and hand you the bag when it is full. Not in missions."),
+        on("debug", "Show what they are doing", "For testing: their order, their way and their bag on the screen during a robbery. The End key does the same. Off again after a restart.")}};
+    page::Tab camera{"Camera", {
+        {HEADER, "", "First person", ""},
+        on("first", "First person", "Click R3 to go to first person and back. While you aim it goes round: third person, down the sights or scope, first person. Hold R3 to look behind."),
+        {SLIDER, "fov", "Field of view", "How wide you see in first person, in degrees across a 16:9 screen. 84 is the game's own. Zooming in while you aim stays as strong as it was.", own_fov(), 60, 120, GAME_FOV},
+        {SWITCH, "fov_launcher", "Same as your launcher", "When you set a first person field of view in Larp-More-Better or VODKA, that one is used. Moving the slider above turns this off.", !host::get("fov_alone"), 0, 1, 1}}};
+    page::Tab buttons{"Buttons", {{HEADER, "", "Controller, keyboard and mouse", ""}}};
+    static const char* const WHAT[ACTS] = {
+        "In the weapon wheel at the trunk: the long gun you look at becomes the one for that slot.", "In the weapon wheel at the trunk: takes out the guns you set.",
+        "To first person and back. With R3 it also goes round the sights while you aim, any other button only switches between third and first person.",
+        "The order in your partner's menu. On a controller only the triggers and stick clicks work here, the others give the game's own orders in that menu.",
+        "The order in your partner's menu, in a store. On a controller only the triggers and stick clicks work here, the others give the game's own orders in that menu.",
+        "Look at your partner with L2 while they rob: they hurry, or slow down again."};
+    static const int RIVAL[ACTS] = {EQUIP, PREFER, ACTS, ROB, SEAT, ACTS};
+    for (int i = 0; i < ACTS; i++) {
+        page::Row row{BUTTON, BINDS[i].id, BINDS[i].name, std::string(WHAT[i]) + " Choose this row, then press the button, key or mouse button you want."};
+        row.pad = S.pads[i], row.key = S.keys[i], row.normal_pad = BINDS[i].pad, row.normal_key = BINDS[i].key;
+        if (BINDS[i].pads.size() < ALL_PADS.size())
+            row.pads.assign(BINDS[i].pads.begin(), BINDS[i].pads.end());
+        if (RIVAL[i] != ACTS)
+            row.rival = BINDS[RIVAL[i]].id;
+        buttons.rows.push_back(row);
+    }
+    host::page_give({partner, camera, buttons}, S.button == "y", S.button == "key");
+}
+
+// What was changed on that page while the game was paused.
+static void sync_page()
+{
+    for (const page::Event& e : host::page_events()) {
+        S.next_page = 0;
+        if (e.kind == page::SLIDER) {
+            menu_number_event(e.id, e.value);
+        } else if (e.kind == page::SWITCH) {
+            menu_event(e.id, e.value != 0);
+            host::menu_show(e.id.c_str(), e.value != 0);
+        } else if (e.kind == page::BUTTON) {
+            for (int i = 0; i < ACTS; i++)
+                if (e.id == BINDS[i].id) {
+                    if (e.pad != S.pads[i])
+                        save_bind(i, e.pad, false);
+                    if (e.key != S.keys[i])
+                        save_bind(i, e.key, true);
+                }
+            show_binds();
+        }
+    }
+    if (S.clock < S.next_page)
+        return;
+    S.next_page = S.clock + 0.5;
+    std::string now = S.button + (host::get("fov_alone") ? " alone " : " ") + std::to_string(own_fov());
+    for (const auto& [id, is] : S.on)
+        now += is ? '1' : '0';
+    for (int i = 0; i < ACTS; i++)
+        now += " " + S.pads[i] + "/" + S.keys[i];
+    if (now != S.page_told)
+        S.page_told = now, give_page();
+}
+
 static void make_menu()
 {
     host::menu_begin("better_crims", "Better Crims", "Your partner's guns and clothes follow yours.");
+    host::menu_action("binds", "Buttons and keys...", "Choose the controller button and the key for everything this mod does. The prompts on the screen stay where they are.");
     host::menu_toggle("trunk", "Take long guns from the trunk", "They take out the gun you set for that slot: play as them and press Triangle (Y, F) in the trunk wheel. D-pad left takes out your own.", S.on["trunk"]);
     host::menu_toggle("clothes", "Change out of known clothes", "When you change at your vehicle into clothes the police don't recognise, and they know your partner's, your partner puts on a saved outfit they don't.", S.on["clothes"]);
     host::menu_toggle("always", "Always change with you", "Every time you change at your vehicle into clothes the police don't recognise, your partner puts on a saved outfit they don't, also when their own clothes are fine. Works with or without the switch above.", S.on["always"]);
@@ -2670,9 +2989,20 @@ static void make_menu()
     host::menu_toggle("boot", "Partner stows bags too", "When you put a stash bag in the boot, your partner puts theirs in as well.", S.on["boot"]);
     host::menu_action("stowbag", "Partner stows their bags now", "Your partner puts their stash bags in the boot of the vehicle nearest to you.");
     host::menu_toggle("first", "First person with R3", "Click R3 to go to first person and back. While you aim it goes round: third person, down the sights or scope, first person. Hold R3 to look behind.", S.on["first"]);
-    host::menu_toggle("seat", "Send partner to the passenger seat", "Hold D-pad right for your partner's menu and press L2: they get into the passenger seat of the last car you used and wait for you. L2 again: they get out. Not in missions.", S.on["seat"]);
+    host::menu_number("fov", "First person FOV", "How wide you see in first person, in degrees across a 16:9 screen. 84 is the game's own. Zooming in while you aim stays as strong as it was.", own_fov(), 60, 120);
+    host::menu_toggle("fov_launcher", "Same FOV as your launcher", "When you set a first person FOV in Larp-More-Better or VODKA, that one is used. Moving the slider above turns this off.", !host::get("fov_alone"));
+    host::menu_toggle("seat", "Send partner to the passenger seat", "Hold D-pad right for your partner's menu and press L2: they get into the passenger seat of the car you stand next to, or else the last one you used, and wait for you. L2 again: they get out. Not in missions.", S.on["seat"]);
     host::menu_toggle("rob", "Tell your partner to rob the place", "In a store, hold D-pad right for your partner's menu and press R2: they empty the display cases and tills into their stash bag until nothing is left, and hand you the bag when it is full. R2 again, or any other order: they stop. Not in missions.", S.on["rob"]);
-    host::menu_toggle("debug", "Show what your partner is doing in a robbery", "For testing: the order, the case they are at, their way there, their tasks and their bag, on the screen. F7 does the same. Off again after a restart.", S.on["debug"]);
+    host::menu_toggle("debug", "Show what your partner is doing in a robbery", "For testing: the order, the case they are at, their way there, their tasks and their bag, on the screen. The End key does the same. Off again after a restart.", S.on["debug"]);
+    host::menu_page(1);
+    host::menu_action("binds_back", "< Back", "To the rest of Better Crims.");
+    for (int i = 0; i < ACTS; i++)
+        host::menu_action((std::string("bind_") + BINDS[i].id).c_str(), bind_row(i).c_str(), i == SEAT || i == ROB
+            ? "Choose this row, then press the button, key or mouse button you want. On a controller: L2, R2, L3 or R3, the others give the game's own orders in that menu. Escape: leave it. Backspace: as it was at first."
+            : i == VIEW ? "Choose this row, then press the button, key or mouse button you want. With R3 it also goes round the sights while you aim, any other only switches between third and first person. Escape: leave it. Backspace: as it was at first."
+            : "Choose this row, then press the button, key or mouse button you want. Escape: leave it. Backspace: as it was at first.");
+    host::menu_action("binds_reset", "Back to the normal buttons", "All buttons and keys as they were when you installed the mod.");
+    host::menu_page(0);
     host::menu_end();
 }
 
@@ -2744,6 +3074,7 @@ static void go_to(int view, const char* why)
 {
     static const char* const NAMES[] = {"third person", "down the sights", "first person"};
     S.look = view;
+    S.third_by = view == THIRD ? S.clock + 1 : NEVER;
     say(std::string("first: ") + NAMES[view] + why);
 }
 
@@ -2756,7 +3087,8 @@ static void go_to(int view, const char* why)
 static void sync_first()
 {
     S.part = "first";
-    const bool down = host::pad_down("R3"), pressed = down && !S.r3_down;
+    const bool own = own_key(VIEW) || S.pads[VIEW] != "R3"; // a button of yours: R3 stays all the game's
+    const bool down = own ? is_down(VIEW) : host::pad_down("R3"), pressed = down && !S.r3_down;
     S.r3_down = down;
     if (down)
         S.r3_at = S.clock;
@@ -2765,11 +3097,35 @@ static void sync_first()
     const bool left = S.clock - S.l3_at < 0.2;
     if (S.broken["first"])
         return;
+    if (S.third_by != NEVER && S.clock >= S.third_by) { // back in it all the same: that is not this plugin
+        S.third_by = NEVER;
+        const Handle ped = player_ped();
+        if (S.look == THIRD && exists(ped) && !in_vehicle(ped) && !in_cutscene() && in_first()) {
+            say("first: something else holds it in first person");
+            show("Your launcher's own first person is on. In VODKA, F7 turns it off");
+        }
+    }
     if (!S.on["first"]) {
         if (S.look != THIRD) {
             S.look = THIRD;
             show_first(false);
         }
+        return;
+    }
+    if (own) { // third person and first person, also while you aim
+        S.tap_from = S.click_at = NEVER;
+        if (S.look == SIGHTS)
+            S.look = THIRD;
+        if (pressed && !in_cutscene() && !swapping() && !any_wheel()) {
+            const Handle ped = player_ped();
+            const bool drives = exists(ped) && in_vehicle(ped);
+            go_to((drives ? in_first() : S.look == FIRST) ? THIRD : FIRST, ", your own button");
+            S.leave_first = S.look == THIRD ? S.clock + 0.4 : NEVER;
+        }
+        if (S.look == FIRST && !in_first())
+            show_first(true);
+        else if (S.look == THIRD && S.leave_first != NEVER && S.clock < S.leave_first && in_first())
+            show_first(false);
         return;
     }
     if (pressed)
@@ -3033,17 +3389,23 @@ static bool has_place(Handle vehicle, Handle partner)
     return !driver.valid() || driver == partner; // not next to a stranger
 }
 
-// Which vehicle L2 is about: the one your partner drives, else always the one you used last, wherever it is. Only when that one is
-// gone: the nearest of yours, or the nearest one you stand by.
+// Which vehicle L2 is about: the one your partner drives, else the one you stand right next to, also when you never sat in it, else the
+// one you used last, wherever it is. When that one is gone: the nearest of yours, or the nearest one you stand by.
 static Handle seat_vehicle(Handle my_ped, Handle partner)
 {
     if (in_vehicle(partner))
         return seat_of(partner) == WHEEL ? call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", {partner, false}).h() : Handle{};
-    const Handle last = call("PED::_GET_LAST_VEHICLE_PED_WAS_USING", "h->h", {my_ped}).h();
-    if (exists(last))
+    Handle last = call("PED::_GET_LAST_VEHICLE_PED_WAS_USING", "h->h", {my_ped}).h();
+    if (!exists(last))
+        last = call("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h").h();
+    if (exists(last)) {
+        constexpr double BESIDE = 4.5; // metres to its middle
+        double nearest = std::min(apart(my_ped, last) < 0 ? BESIDE : apart(my_ped, last), BESIDE);
+        for (const Handle& vehicle : vehicles_near(my_ped, 10))
+            if (const double way = apart(my_ped, vehicle); way >= 0 && way < nearest && has_place(vehicle, partner))
+                last = vehicle, nearest = way;
         return last;
-    if (const Handle other = call("PLAYER::GET_PLAYERS_LAST_VEHICLE", "->h").h(); exists(other))
-        return other;
+    }
     constexpr u32 YOURS = 0x1857A152; // the mark the game puts on your own vehicles
     Handle best{};
     std::pair<bool, double> how{true, 0};
@@ -3131,7 +3493,19 @@ static bool give_button(int prompt, u32 made_from, const u32 (&names)[2], u32& n
     return done;
 }
 
-static bool give_l2(int prompt) { return give_button(prompt, S.prompt_kind, L2[S.l2_try], S.l2_number, "seat button"); }
+// The game's own names for the buttons an order in that menu can have. By default the one it was tried with.
+static bool give_act(int prompt, u32 kind, Act act, u32& number, const u32 (&first)[2], const char* part)
+{
+    static const std::map<std::string, std::array<const char*, 2>> NAMES = {{"LT", {"INPUT_CONTEXT_LT", "INPUT_FRONTEND_LT"}}, {"RT", {"INPUT_CONTEXT_RT", "INPUT_FRONTEND_RT"}}, {"L3", {"INPUT_FRONTEND_LS", "INPUT_GAME_MENU_LS"}}, {"R3", {"INPUT_FRONTEND_RS", "INPUT_GAME_MENU_RS"}}};
+    if (S.pads[act] == BINDS[act].pad)
+        return give_button(prompt, kind, first, number, part);
+    const auto at = NAMES.find(S.pads[act]);
+    if (at == NAMES.end())
+        return false;
+    const u32 names[2] = {host::joaat(at->second[0]), host::joaat(at->second[1])};
+    return give_button(prompt, kind, names, number, part);
+}
+static bool give_l2(int prompt) { return give_act(prompt, S.prompt_kind, SEAT, S.l2_number, L2[S.l2_try], "seat button"); }
 
 // A prompt of this kind the game has right now, except ours. 0 for none.
 static u64 find_prompt(u32 kind, u64 except = 0)
@@ -3206,6 +3580,9 @@ static void place_prompt()
 }
 
 // Makes a prompt one of your partner's menu, as the menu does with its own.
+// The game draws the button of a row itself, and knows no pictures for keys of yours: the key goes behind the words.
+static std::string with_key(const char* words, Act act) { return own_key(act) ? std::string(words) + " [" + key_words(S.keys[act]) + "]" : words; }
+
 static void dress_prompt(int prompt, const char* words)
 {
     call("PLAYER::_SET_PLAYER_ACTION_PROMPT_PROCESS_HASH", "i32,u32->", {prompt, player_is() == JASON ? LUCIA_PROMPTS : JASON_PROMPTS});
@@ -3403,7 +3780,7 @@ static void order_seat(Handle my_ped, Handle partner)
     }
     const Handle vehicle = seat_vehicle(my_ped, partner); // the prompt may be a few seconds old
     if (!has_place(vehicle, partner)) {
-        show("No free passenger seat in your last vehicle");
+        show("No free passenger seat in that vehicle");
         return;
     }
     const bool shuffle = sits_in(partner, vehicle), following = follows(my_ped, partner);
@@ -3554,7 +3931,7 @@ static void sync_menu()
 static void sync_seat()
 {
     S.part = "seat";
-    const bool l2 = host::pad_down("LT"), pressed = l2 && !S.l2_down;
+    const bool l2 = is_down(SEAT), pressed = l2 && !S.l2_down;
     S.l2_down = l2;
     if (S.broken["seat"]) {
         S.prompt = 0, S.keep_l2 = S.draw_prompt = false, S.seating.reset();
@@ -3584,7 +3961,7 @@ static void sync_seat()
         else if (!waiting && !exists(seat_vehicle(my_ped, partner)))
             why = "the vehicle you used last is gone, and there is none near you";
         if (why.empty())
-            add_prompt(my_ped, waiting ? "GET OUT" : in_vehicle(partner) ? "MOVE OVER" : "PASSENGER SEAT");
+            add_prompt(my_ped, with_key(waiting ? "GET OUT" : in_vehicle(partner) ? "MOVE OVER" : "PASSENGER SEAT", SEAT).c_str());
         status("seat", why.empty() ? "L2 offered" : "no L2: " + why);
     } else if (S.menu_open && S.prompt != 0) {
         const bool done = S.prompt > 0 && call("PLAYER::_GET_HAS_INTERACTION_BEEN_COMPLETED", "i32->b", {S.prompt}).yes();
@@ -3629,7 +4006,7 @@ static void sync_seat()
     S.other_down = other;
     if (!l2)
         S.keep_l2 = false;
-    if (S.prompt != 0 || S.keep_l2) { // L2 is for the menu now, not for aiming
+    if ((S.prompt != 0 || S.keep_l2) && uses(SEAT, "LT")) { // L2 is for the menu now, not for aiming
         static const u32 AIM[] = {host::joaat("INPUT_AIM"), host::joaat("INPUT_INTERACT_LOCKON")};
         for (u32 aim : AIM)
             call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, aim, true});
@@ -3758,6 +4135,7 @@ static std::optional<Handle> show_bag(Handle ped)
     return asked.ok && guid.empty() ? std::optional<Handle>(entity) : std::nullopt;
 }
 
+static void drop_side();
 static void lower_limits()
 {
     for (const auto& limit : S.limits)
@@ -3772,6 +4150,11 @@ static void raise_limit(u64 at, size_t size, u32 to)
     if (peek(at, &was, size) && was != 0 && was < to && host::write(at, &to, size))
         S.limits.push_back({at, was, to, size});
 }
+
+// The one down at a bench and the one straight ahead. Others the game picks by itself for a bench (C999D684) went past the glass 8 times
+// of 9 where these hit it 10 of 11 (seen in game, with the player's gun out).
+// Where they stand right at the glass, 0.4 m from it, or it is only a little higher than their hips, the third: 9 of 10.
+constexpr u32 BENCH_SWING = 0x6247D819, WALL_SWING = 0xA7A3E407, CLOSE_SWING = 0xCB1EB521;
 
 static void sweep(Handle partner)
 {
@@ -3817,9 +4200,11 @@ static void sweep(Handle partner)
             alignas(16) std::array<float, 4> to{}, look{};
             run(WALKS_TO, looting, reinterpret_cast<uintptr_t>(to.data()), reinterpret_cast<uintptr_t>(look.data()));
             if (to[0] != 0 || to[1] != 0)
-                r.spot = to;
+                r.spot = to, r.stand = std::hypot(double(to[0]) - r.case_at[0], double(to[1]) - r.case_at[1]);
         }
     }
+    r.swing = r.up < 0 ? BENCH_SWING : r.up > 0.6 && r.stand > 0.7 ? WALL_SWING : CLOSE_SWING;
+    host::swings_for(ped, r.swing);
     // Each piece of loot near you carries a note on what grabbing it means, worked out from YOUR bag (shared f_6b616e): 1 is "fits",
     // 33 is "full, take out a new bag". Whoever grabs it does what it says (0x40B93C0). So with your bag full your partner changed
     // theirs at every such piece, however empty. For the case they are at, that part of the note goes.
@@ -3870,13 +4255,6 @@ static void sweep(Handle partner)
                 below.push_back(child);
     }
     r.way = way;
-    if (r.step == 3) // the smash is a melee action: which one, for the cases where the game finds none
-        for (u64 one : below) {
-            u32 type = 0, name = 0;
-            u64 action = 0;
-            if (one != 0 && peek(one + 0xD0, &type, 4) && (type & 0x7FF) == 0x89 && peek(one + 0x5C0, &action, 8) && action != 0 && peek(action + 0x10, &name, 4) && name != 0)
-                r.swing = name;
-        }
     const u64 grab = task != 0 && peek(task + 0x158, &from, 8) && peek(task + 0x3A4, &which, 4) ? run(GRAB_OF, from, which) : 0;
     if (grab == 0 || !peek(grab, &kind, 8) || !peek(kind + 0x170, &trim, 8) || trim != S.image + TAKE_LOOT) { // only the kind that takes loot
         if (r.ways.insert(way + (grab ? "?" : "")).second && r.ways.size() < 12)
@@ -3938,7 +4316,7 @@ static void sweep(Handle partner)
     for (Piece& p : pieces)
         p.way = std::pow(double(p.at[0]) - aimed->at[0], 2) + std::pow(double(p.at[1]) - aimed->at[1], 2) + std::pow(double(p.at[2]) - aimed->at[2], 2);
     std::sort(pieces.begin(), pieces.end(), [](const Piece& a, const Piece& b) { return a.way < b.way; });
-    const u32 more = static_cast<u32>(std::min<size_t>({pieces.size(), static_cast<size_t>(std::max(0, (r.rush ? (r.full + 1) / 2 : (r.full + 2) / 3) - 1)), size_t(MOST_LOOT - 1)}));
+    const u32 more = static_cast<u32>(std::min<size_t>({pieces.size(), static_cast<size_t>(std::max(0, (r.rush ? (r.full < 5 ? r.full : (r.full + 1) / 2) : (r.full + 2) / 3) - 1)), size_t(MOST_LOOT - 1)}));
     std::vector<u32> takes = {aimed->item};
     for (u32 i = 0; i < more; i++)
         takes.push_back(pieces[i].item);
@@ -3978,7 +4356,6 @@ static void let_go()
     S.robbing->held.reset();
 }
 
-static void drop_side();
 static void stop_asking();
 static void end_robbing(const std::string& why, bool stop = true)
 {
@@ -3991,9 +4368,10 @@ static void end_robbing(const std::string& why, bool stop = true)
     if (!S.robbing->through.empty() && exists(partner))
         call("ENTITY::_REMOVE_ALL_NO_COLLISION_ENTITIES", "h->", {partner});
     if (exists(partner))
-        call("PED::_CLEAR_PED_MOVE_RATE_OVERRIDE", "h->", {partner}), call("PED::_CLEAR_PED_MAX_MOVE_BLEND_RATIO", "h->", {partner});
+        call("PED::_CLEAR_PED_COMBAT_STANCE", "h->", {partner}), call("PED::_CLEAR_PED_MOVE_RATE_OVERRIDE", "h->", {partner}), call("PED::_CLEAR_PED_MAX_MOVE_BLEND_RATIO", "h->", {partner});
     drop_side();
     let_go();
+    host::swings_for(0, 0);
     S.robbing.reset();
 }
 
@@ -4107,7 +4485,7 @@ static void stop_asking()
     r.asked = -1;
 }
 
-static std::optional<std::array<float, 4>> struck(Handle ped, const std::array<float, 4>& a, const std::array<float, 4>& b, double up)
+static std::optional<std::array<float, 4>> struck(Handle ped, const std::array<float, 4>& a, const std::array<float, 4>& b, double up, std::array<float, 4>* faces = nullptr)
 {
     Handle from{}, to{};
     const float start[4] = {a[0], a[1], static_cast<float>(a[2] + up), 0}, stop[4] = {b[0], b[1], static_cast<float>(a[2] + up), 0};
@@ -4118,16 +4496,18 @@ static std::optional<std::array<float, 4>> struck(Handle ped, const std::array<f
         return std::nullopt;
     std::array<float, 4> at{};
     std::memcpy(at.data(), end.d, 12);
+    if (faces) // which way that side of it looks
+        std::memcpy(faces->data(), side.d, 12);
     return at;
 }
 
 // Something low between here and there, with nothing over it: that can be climbed. Heights are from the hips, a metre up.
-static std::optional<std::array<float, 4>> low_wall(Handle ped, const std::array<float, 4>& a, const std::array<float, 4>& b)
+static std::optional<std::array<float, 4>> low_wall(Handle ped, const std::array<float, 4>& a, const std::array<float, 4>& b, std::array<float, 4>* faces = nullptr)
 {
     const double way = std::hypot(double(b[0]) - a[0], double(b[1]) - a[1]);
     if (way < 1 || way > 7 || std::abs(double(b[2]) - a[2]) > 1.5 || struck(ped, a, b, 0.6))
         return std::nullopt;
-    return struck(ped, a, b, -0.35);
+    return struck(ped, a, b, -0.35, faces);
 }
 constexpr double AROUND = 1.25, OVER = 1; // metres: what a climb has to save, and what it counts for
 
@@ -4157,6 +4537,7 @@ static void scout(Handle partner)
                 metres = sum;
         }
         bool over = false;
+        const double around = metres;
         if (metres > 0 && !r.hopped.count(thing)) {
             const Ret now = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
             std::array<float, 4> a{};
@@ -4166,7 +4547,7 @@ static void scout(Handle partner)
                 over = true, metres = straight + OVER;
         }
         Robbing::Leg& leg = r.legs[thing];
-        (behind_it ? leg.back : leg.front) = metres, (behind_it ? leg.over_back : leg.over_front) = over;
+        (behind_it ? leg.back : leg.front) = metres, (behind_it ? leg.over_back : leg.over_front) = over, (behind_it ? leg.around_back : leg.around_front) = around;
         stop_asking();
         r.to_ask.erase(r.to_ask.begin());
         if (r.to_ask.empty()) {
@@ -4248,6 +4629,27 @@ static bool go_straight(Handle partner)
     return true;
 }
 
+// To right in front of what they climb over, with their face to it.
+constexpr double BEFORE_IT = 0.55, LANDING = 0.6;
+// So many metres past the near side of it, in a straight line: the game's own ways know nothing of the top of a bench.
+static void straight_on(Handle partner, double metres, float up)
+{
+    const Robbing& r = *S.robbing;
+    Buf<0x50> way;
+    const float to[3] = {static_cast<float>(r.hop_at[0] + r.hop_way[0] * metres), static_cast<float>(r.hop_at[1] + r.hop_way[1] * metres), up};
+    const float speed = 2, near = 0.1F, heading = static_cast<float>(std::atan2(-r.hop_way[0], r.hop_way[1]));
+    const int time = 3000;
+    std::memcpy(way.d, to, 12);
+    std::memcpy(way.d + 0x10, &speed, 4), std::memcpy(way.d + 0x14, &time, 4), std::memcpy(way.d + 0x1C, &near, 4), std::memcpy(way.d + 0x20, &heading, 4);
+    call("TASK::TASK_GO_STRAIGHT_TO_COORD", "h,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64->", {partner, way.q(0), way.q(8), way.q(0x10), way.q(0x18), way.q(0x20), way.q(0x28), way.q(0x30), way.q(0x38), way.q(0x40), way.q(0x48)});
+}
+static void run_at_it(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    r.hop = 1, r.hop_from = S.clock, r.climbed = false;
+    straight_on(partner, -BEFORE_IT, r.hop_at[2]);
+}
+
 // Over the bench instead of around it, when that is what the way was planned with. True while that is what they do.
 static bool hop(Handle partner)
 {
@@ -4258,25 +4660,40 @@ static bool hop(Handle partner)
     const bool back = leg->second.back >= 0 && leg->second.back + 0.7 < leg->second.front;
     if (!(back ? leg->second.over_back : leg->second.over_front))
         return false;
-    r.hopped.insert(*r.now);
+    const auto was = S.side && S.side->of == *r.now ? S.side : std::nullopt; // turned, front and back are the other way round
+    drop_side();
     const auto places = places_at(r.site, *r.now);
+    if (was && host::write(was->at, was->is.data(), 8))
+        S.side = was;
     const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
     if (!places || !here.ok)
         return false;
     std::array<float, 4> a{}, b = back ? places->back : places->front;
     std::memcpy(a.data(), here.r, 16);
     b[2] = a[2];
-    const auto wall = low_wall(partner, a, b);
-    if (!wall)
+    std::array<float, 4> faces{};
+    const auto wall = low_wall(partner, a, b, &faces);
+    if (!wall) { // looked at again on the way, for as long as going around is still longer
+        status("rob climb", fmt("%s: not from here (%s)", thing_name(*r.now).c_str(), struck(partner, a, b, 0.6) ? "something high in the way" : "nothing low in the way"));
         return false;
-    r.hop = 1, r.hop_from = S.clock, r.hop_at = *wall, r.hop_to = b, r.climbed = false, r.climbs = 1;
-    Buf<0x50> way; // straight on, past it: they get no further than the bench
-    std::memcpy(way.d, b.data(), 12);
-    const float speed = 2, near = 0.25F, heading = 40000;
-    const int time = 3000;
-    std::memcpy(way.d + 0x10, &speed, 4), std::memcpy(way.d + 0x14, &time, 4), std::memcpy(way.d + 0x1C, &near, 4), std::memcpy(way.d + 0x20, &heading, 4);
-    say(fmt("rob: %s: over what is in the way, %.1f m ahead", thing_name(*r.now).c_str(), std::hypot(double(r.hop_at[0]) - a[0], double(r.hop_at[1]) - a[1])));
-    call("TASK::TASK_GO_STRAIGHT_TO_COORD", "h,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64->", {partner, way.q(0), way.q(8), way.q(0x10), way.q(0x18), way.q(0x20), way.q(0x28), way.q(0x30), way.q(0x38), way.q(0x40), way.q(0x48)});
+    }
+    drop_side(); // chosen again on the other side
+    r.hopped.insert(*r.now);
+    // Straight at it, not on a slant: a climb begun at an angle to the bench left them on this side of it (seen in game, twice).
+    double x = -faces[0], y = -faces[1];
+    if (const double long_ = std::hypot(x, y), ahead = std::hypot(double(b[0]) - a[0], double(b[1]) - a[1]); long_ > 0.5 && (x * (b[0] - a[0]) + y * (b[1] - a[1])) / long_ / ahead > 0.5)
+        x /= long_, y /= long_;
+    else
+        x = (b[0] - a[0]) / ahead, y = (b[1] - a[1]) / ahead;
+    r.hop_at = *wall, r.hop_way = {x, y}, r.climbs = 0, r.hop_floor = a[2], r.hop_deep = 0.8;
+    // Its other side: looked for from behind it, back to here.
+    const std::array<float, 4> beyond = {static_cast<float>(r.hop_at[0] + x * 2), static_cast<float>(r.hop_at[1] + y * 2), a[2], 0}, edge = {r.hop_at[0], r.hop_at[1], a[2], 0};
+    if (const auto far_side = struck(partner, beyond, edge, -0.35))
+        if (const double deep = ((*far_side)[0] - r.hop_at[0]) * x + ((*far_side)[1] - r.hop_at[1]) * y; deep > 0.2 && deep < 1.7)
+            r.hop_deep = deep;
+    say(fmt("rob: %s: over what is in the way, %.1f m ahead, %.1f m deep, %.0f degrees off straight", thing_name(*r.now).c_str(), std::hypot(double(r.hop_at[0]) - a[0], double(r.hop_at[1]) - a[1]), r.hop_deep,
+        std::remainder(std::atan2(y, x) - std::atan2(double(b[1]) - a[1], double(b[0]) - a[0]), 6.283185307) * 57.29578));
+    run_at_it(partner);
     return true;
 }
 
@@ -4284,13 +4701,51 @@ static bool hop(Handle partner)
 // with a shotgun on the back, both with nothing). The gun stays where it is.
 static void empty_hands(Handle partner)
 {
+    // When you draw a gun they take a stance to fight, and then there is no smash either: 0 of 13 cases while the player held one, 26 of
+    // 26 without (seen in game). Keeping them out of action mode changed nothing. This is the other switch the game's scripts have for it.
+    Robbing& r = *S.robbing;
+    if (!r.calm) {
+        r.calm = true;
+        say(fmt("rob: no fighting stance while they rob (they had one: %s)", tf(call("PED::_DOES_PED_HAVE_COMBAT_STANCE", "h->b", {partner}).yes())));
+        call("PED::_ENABLE_PED_COMBAT_STANCE", "h,b->", {partner, false});
+    }
     constexpr u32 NOTHING = 0x5595784F; // weapon_unarmed of this game
     Buf<16> weapon;
     call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", {partner, weapon, 0, false});
     if (weapon.u(0) == 0 || weapon.u(0) == NOTHING)
-        return;
+        return status("rob hands", "empty");
     status("rob hands", fmt("%s was picked, now nothing, for the smash", name_of(weapon.u(0)).c_str()));
     call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, NOTHING, true, 0, false, false, 4});
+}
+
+// Right next to the case the game lets them start without turning to it, and then there is no smash: 4 cases, 120 to 170 degrees off
+// (seen in game). True while they turn.
+static double off_case(Handle partner)
+{
+    const Robbing& r = *S.robbing;
+    Buf<0x60> spot;
+    const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+    if (!here.ok || !call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {r.site, r.now->first, r.now->second, Handle{}, spot}).yes())
+        return 0;
+    float a[4], c[4];
+    std::memcpy(a, here.r, 16), std::memcpy(c, spot.d + 8, 16);
+    if (const double way = std::hypot(double(c[0]) - a[0], double(c[1]) - a[1]); way > 1.9 || way < 0.05)
+        return 0; // they walk to it, and turn on the way
+    return std::abs(std::remainder(std::atan2(double(a[0]) - c[0], double(c[1]) - a[1]) - call("ENTITY::GET_ENTITY_HEADING", "h->f32", {partner}).f(), 6.283185307));
+}
+static bool turn_first(Handle partner)
+{
+    Robbing& r = *S.robbing;
+    if (r.turned || r.now->first != CASE || off_case(partner) < 0.9)
+        return false;
+    Buf<0x60> spot;
+    call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {r.site, r.now->first, r.now->second, Handle{}, spot});
+    Handle to{};
+    std::memcpy(static_cast<void*>(&to), spot.d + 8, 12);
+    call("TASK::TASK_TURN_PED_TO_FACE_COORD", "h,v3,i32->", {partner, to, 2500});
+    r.turned = true, r.turning = S.clock;
+    r.doing = "turning to the case";
+    return true;
 }
 
 static void rob_thing(Handle partner)
@@ -4298,7 +4753,7 @@ static void rob_thing(Handle partner)
     empty_hands(partner);
     Robbing& r = *S.robbing;
     r.since = S.clock, r.walking = NEVER;
-    if (hop(partner))
+    if (hop(partner) || turn_first(partner))
         return;
     if (const double way = way_to(partner, r.site, *r.now); way > TASK_REACH) { // the game's task ends at once from there (seen in game)
         Buf<0x60> spot;
@@ -4560,7 +5015,7 @@ static std::string stance(Handle partner)
         std::memcpy(c, spot.d + 8, 16);
         way = std::hypot(double((*r.last_spot)[0]) - a[0], double((*r.last_spot)[1]) - a[1]);
         off = std::remainder(std::atan2(double(a[0]) - c[0], double(c[1]) - a[1]) - call("ENTITY::GET_ENTITY_HEADING", "h->f32", {partner}).f(), 6.283185307) * 57.29578;
-        return fmt("weapon %08X, %.2f m from the place, %.2f m from the case, it is %.2f m up, facing %.0f degrees off", weapon.u(0), way, std::hypot(double(c[0]) - a[0], double(c[1]) - a[1]), double(c[2]) - a[2], off);
+        return fmt("%s%sweapon %08X, %.2f m from the place, %.2f m from the case, it is %.2f m up, facing %.0f degrees off", call("PED::_DOES_PED_HAVE_COMBAT_STANCE", "h->b", {partner}).yes() ? "fighting stance, " : "", call("WEAPON::IS_PED_ARMED", "h,i32->b", {player_ped(), 7}).yes() ? "you armed, " : "", weapon.u(0), way, std::hypot(double(c[0]) - a[0], double(c[1]) - a[1]), double(c[2]) - a[2], off);
     }
     return fmt("weapon %08X", weapon.u(0));
 }
@@ -4655,7 +5110,6 @@ static void follow_robbing(Handle my_ped, Handle partner)
     if (pass_bag(my_ped, partner, theirs) || !S.robbing)
         return;
     if (r.now) {
-        scout(partner);
         const int left = left_in(r.site, *r.now);
         if (left != r.left)
             took(r.now->first == TILL ? 1 : r.left - left), pay_in(theirs), say(fmt("rob: %s, %d left, was %d", thing_name(*r.now).c_str(), left, r.left)), r.left = left, r.since = r.ended = S.clock, r.first = r.first == NEVER ? S.clock : r.first, r.tries = std::min(r.tries, 1);
@@ -4679,35 +5133,67 @@ static void follow_robbing(Handle my_ped, Handle partner)
             return;
         }
         r.walking = NEVER;
+        if (r.turning != NEVER && left != 0) {
+            const double off = off_case(partner), since = S.clock - r.turning;
+            if (off > 0.8 && since < 2.5) // up to 53 degrees off there is a smash
+                return;
+            say(fmt("rob: %s: turned to it in %.1f seconds, %.0f degrees off", thing_name(*r.now).c_str(), since, off * 57.29578));
+            r.turning = NEVER;
+            return rob_thing(partner);
+        }
+        r.turning = NEVER;
         if (r.hop != 0 && left != 0) {
             const Ret at = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
             float here[4];
             std::memcpy(here, at.r, 16);
-            const double way = std::hypot(double(r.hop_at[0]) - here[0], double(r.hop_at[1]) - here[1]), since = S.clock - r.hop_from;
-            r.doing = r.hop == 1 ? fmt("running at what is in the way, %.1f m", way) : "climbing over it";
+            const double x = r.hop_at[0] - here[0], y = r.hop_at[1] - here[1], since = S.clock - r.hop_from;
+            const double ahead = x * r.hop_way[0] + y * r.hop_way[1]; // metres to it, less than nothing once they are past it
+            r.doing = r.hop == 1 ? fmt("running at what is in the way, %.1f m", ahead) : r.hop == 3 ? std::string("across the top and down") : fmt("climbing over it, try %d", r.climbs);
+            const double off = std::remainder(std::atan2(-r.hop_way[0], r.hop_way[1]) - call("ENTITY::GET_ENTITY_HEADING", "h->f32", {partner}).f(), 6.283185307);
+            const bool still = call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3;
             if (r.hop == 1) {
-                // Only when they face it: a climb asked for with their back to it does nothing, and then they went around (seen in game).
-                const double off = std::remainder(std::atan2(double(here[0]) - r.hop_to[0], double(r.hop_to[1]) - here[1]) - call("ENTITY::GET_ENTITY_HEADING", "h->f32", {partner}).f(), 6.283185307);
-                if (std::abs(off) < 0.45 && (way < 0.85 || (since > 0.6 && call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3))) {
+                if (std::abs(off) < 0.3 && ahead < 0.75) { // from 1 m away it did nothing
                     call("TASK::TASK_CLIMB", "h,b->", {partner, true});
-                    r.hop = 2, r.hop_from = S.clock;
-                } else if (since < 3) {
+                    r.hop = 2, r.hop_from = S.clock, r.climbs++;
                     return;
                 }
-                if (r.hop == 2)
+                if (since > 0.4 && still && ahead < 1.3 && !r.climbed) { // there, but not facing it
+                    Handle to{};
+                    const float at_it[3] = {static_cast<float>(here[0] + r.hop_way[0] * 3), static_cast<float>(here[1] + r.hop_way[1] * 3), here[2]};
+                    std::memcpy(static_cast<void*>(&to), at_it, 12);
+                    call("TASK::TASK_TURN_PED_TO_FACE_COORD", "h,v3,i32->", {partner, to, 1500});
+                    r.climbed = true; // turned, for this step
+                }
+                if (since < 3)
                     return;
-            } else if (call("PED::IS_PED_CLIMBING", "h->b", {partner}).yes() && since < 4) {
-                r.climbed = true;
-                return;
-            } else if (since < 0.5) {
-                return;
-            } else if (!r.climbed && r.climbs < 3) { // it didn't take: once more
-                r.climbs++, r.hop_from = S.clock;
-                call("TASK::TASK_CLIMB", "h,b->", {partner, true});
+            } else if (since < 0.5 || (call("PED::IS_PED_CLIMBING", "h->b", {partner}).yes() && since < 4)) {
                 return;
             }
-            say(fmt("rob: %s: %s after %.1f seconds, now %.1f m from the case", thing_name(*r.now).c_str(), r.climbed ? "the climb is over" : r.hop == 2 ? "it can't be climbed" : "they never got to it", since, way_to(partner, r.site, *r.now)));
-            r.hop = 0, r.idle = NEVER, r.legs.erase(*r.now); // from here it is another way
+            // On top of it: straight on and down the other side. With a way asked for from up there they went back down on this side
+            // and all the way around (seen in game).
+            const double up = here[2] - r.hop_floor;
+            if (r.hop == 2 && (up > 0.35 || (ahead < 0 && -ahead < r.hop_deep + 0.2))) {
+                r.hop = 3, r.hop_from = S.clock;
+                say(fmt("rob: %s: on top, %.1f m up, %.1f m past the edge, straight on", thing_name(*r.now).c_str(), up, -ahead));
+                straight_on(partner, r.hop_deep + LANDING, static_cast<float>(r.hop_floor));
+                return;
+            }
+            const bool past = -ahead > r.hop_deep + 0.2 && up < 0.35;
+            if (r.hop == 3 && !past && since < 3)
+                return;
+            const bool over = past || (r.hop == 3 && -ahead > r.hop_deep);
+            say(fmt("rob: %s: %s after %.1f seconds, try %d, %.1f m before it, %.1f m up, %.0f degrees off", thing_name(*r.now).c_str(), over ? "they are over it" : r.hop != 1 ? "that climb didn't take them over" : "they never got to it", since, r.climbs, ahead, up, off * 57.29578));
+            if (!over && r.climbs < 3) { // half a metre to one side, then to the other: a mirror can stand on that place
+                const double aside = r.climbs == 1 ? 0.5 : -1;
+                r.climbs += r.hop == 1 ? 1 : 0;
+                r.hop_at[0] += static_cast<float>(-r.hop_way[1] * aside), r.hop_at[1] += static_cast<float>(r.hop_way[0] * aside);
+                return run_at_it(partner);
+            }
+            r.hop = 0, r.idle = NEVER;
+            if (const auto leg = r.legs.find(*r.now); over || leg == r.legs.end())
+                r.legs.erase(*r.now); // from here it is another way
+            else // on foot then, to the side that is really the shorter way
+                leg->second = {leg->second.around_front, leg->second.around_back, false, false, leg->second.around_front, leg->second.around_back};
             return rob_thing(partner);
         }
         r.hop = 0;
@@ -4745,7 +5231,7 @@ static void follow_robbing(Handle my_ped, Handle partner)
         r.doing = left == 0 ? "done with it, putting it away" : std::string(r.step >= 0 && r.step < 7 ? STEPS[r.step] : "nothing") + (waits ? fmt(", but standing there for %.1f s", S.clock - r.idle) : "");
         // The place the game sends them to can be on the street side of the glass. Not out there.
         r.outside = r.beyond = false;
-        if (left != 0 && r.ours && r.step == 1)
+        if (left != 0 && r.ours && r.step <= 3)
             empty_hands(partner); // the game can pick the gun again on the way
         const double far = way_to(partner, r.site, *r.now);
         if (r.spot && left != 0) {
@@ -4757,6 +5243,11 @@ static void follow_robbing(Handle my_ped, Handle partner)
             r.last_spot = r.spot;
             status("rob spot", fmt("%s: %s the case, interior %d, they are in %d", thing_name(*r.now).c_str(), r.beyond ? "behind" : "this side of", there, here));
         }
+        if (left != 0 && r.step <= 1 && left == r.full && S.clock >= r.hop_look && S.clock - r.at < 6) { // over it, as soon as that can be done from where they are
+            r.hop_look = S.clock + 0.3;
+            if (hop(partner))
+                return;
+        }
         if (left != 0 && r.step == 1 && go_straight(partner)) // knows the place now, and was in the street for it before
             return;
         // Glass: when the game has no way for them to smash it, its task waits for good. Then the case gets what a blow gives it.
@@ -4766,7 +5257,17 @@ static void follow_robbing(Handle my_ped, Handle partner)
             return rob_thing(partner);
         }
         if (r.way.find(" 89") != std::string::npos && r.step == 3 && r.ways.insert("smash" + thing_name(*r.now)).second)
-            say(fmt("rob: %s: they smash it themselves, action %08X, %s", thing_name(*r.now).c_str(), r.swing, stance(partner).c_str()));
+            say(fmt("rob: %s: they smash it, swing %08X, the game's own choice %s, %s", thing_name(*r.now).c_str(), r.swing, host::swings().found != r.before.found ? fmt("%08X", host::swings().last).c_str() : "none", stance(partner).c_str()));
+        if (r.step == 3 && r.way.find(" 89") != std::string::npos && r.swung == NEVER)
+            r.swung = S.clock;
+        if (const host::Swings now = host::swings(); r.swung != NEVER && r.told == NEVER && !r.broke) {
+            if (!r.intact)
+                say(fmt("rob: %s: the glass broke %.2f seconds into the swing%s", thing_name(*r.now).c_str(), S.clock - r.swung, now.given != r.before.given ? ", a swing from here" : "")), r.broke = true;
+            else if (now.given != r.before.given && S.clock - r.swung > 0.95 && left != 0) { // it went past the glass
+                say(fmt("rob: %s: a swing from here didn't hit the glass, it is broken for them", thing_name(*r.now).c_str()));
+                break_glass(partner);
+            }
+        }
         const bool stuck = r.idle != NEVER && S.clock - r.idle > (r.step == 3 ? 0.4 : 1.2);
         if (r.ours && r.moved == NEVER && !still && r.step <= 1)
             r.moved = S.clock;
@@ -4779,6 +5280,8 @@ static void follow_robbing(Handle my_ped, Handle partner)
         }
         if (left != 0 && r.whole && r.told == NEVER && ((stuck && r.step != 1) || r.outside || (r.beyond && !r.planned_way)) && far < 4) {
             say(fmt("rob: %s: the glass is broken for them (step %d, %s, %s)", thing_name(*r.now).c_str(), r.step, stance(partner).c_str(), r.outside ? "the game sends them outside" : r.beyond ? "the game sends them behind it" : "standing there"));
+            const host::Swings now = host::swings();
+            say(fmt("rob: %s: no swing: the game asked %u times, found %u, given %u", thing_name(*r.now).c_str(), now.asked - r.before.asked, now.found - r.before.found, now.given - r.before.given));
             break_glass(partner);
             return;
         }
@@ -4851,7 +5354,14 @@ static void follow_robbing(Handle my_ped, Handle partner)
     }
     if (r.planned)
         say(fmt("rob: %s is next, %.1f m to walk", thing_name(*r.now).c_str(), best.second));
-    r.got = r.moved = r.grab_at = r.reach = NEVER, r.ours = false, r.hop = 0;
+    r.got = r.moved = r.grab_at = r.reach = NEVER, r.ours = false, r.hop = 0, r.turned = false, r.turning = NEVER, r.swung = NEVER, r.broke = false, r.before = host::swings(), r.up = 0, r.stand = 1;
+    if (Buf<0x60> spot; call("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "u32,i32,i32,h,buf->b", {r.site, r.now->first, r.now->second, Handle{}, spot}).yes()) {
+        float up = 0, own[4];
+        const Ret here = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
+        std::memcpy(own, here.r, 16), std::memcpy(&up, spot.d + 16, 4);
+        std::memcpy(r.case_at.data(), spot.d + 8, 8);
+        r.up = here.ok ? double(up) - own[2] : 0; // 1 m below for a bench, 0.75 m above for one in the wall
+    }
     r.planned_way = r.legs.count(*r.now) && std::min(r.legs[*r.now].front < 0 ? FAR : r.legs[*r.now].front, r.legs[*r.now].back < 0 ? FAR : r.legs[*r.now].back) < FAR;
     r.full = r.left = left_in(r.site, *r.now), r.tries = 0, r.at = S.clock, r.grab = r.aim = 0, r.idle = r.told = NEVER, r.target.reset(), r.last_spot.reset(), r.there = r.first = r.ended = NEVER, r.step = -1, r.spot.reset(), r.whole = r.outside = false, r.grabbing.clear();
     r.doing = "on to the next";
@@ -4864,10 +5374,13 @@ static void follow_robbing(Handle my_ped, Handle partner)
     r.legs = kept;
 }
 
+// Not one of the F keys: the launchers have those. F7 is their own first person, which then holds the camera there (seen in game).
+constexpr const char* DEBUG_KEY = "END";
+
 // What your partner is doing, for the screen: facts on the left, marks where things are, their way as the game would plan it.
 static void look_at_robbing()
 {
-    const bool key = host::key_down("F7"), press = key && !S.debug_key;
+    const bool key = host::key_down(DEBUG_KEY), press = key && !S.debug_key;
     S.debug_key = key;
     if (press) {
         menu_event("debug", !S.on["debug"]);
@@ -4893,7 +5406,7 @@ static void look_at_robbing()
         std::memcpy(at, spot.d + 8, 12);
         return yes;
     };
-    S.facts.push_back(std::string("BETTER CRIMS ") + VERSION + "   F7 hides this");
+    S.facts.push_back(std::string("BETTER CRIMS ") + VERSION + "   END hides this");
     const u32 site = S.robbing ? S.robbing->site : store_here(my_ped);
     if (site == 0) {
         S.facts.push_back("Order: none. No store here");
@@ -5024,25 +5537,19 @@ static void draw_debug()
 {
     if (!S.on["debug"] || S.facts.empty())
         return;
-    // the trail first: the game draws only so many of these in a frame
-    for (const State::Spot& spot : S.spots) {
-        const double x = spot.x * ui::width(), y = spot.y * 1080, r = spot.look == 6 ? 16 : spot.look >= 4 ? 7 : spot.look == 1 ? 12 : 9;
-        ui::shape("circle", x - r - 2, y - r - 2, r * 2 + 4, r * 2 + 4, INK);
-        ui::shape("circle", x - r, y - r, r * 2, r * 2, spot.look == 5 || spot.look == 0 ? WHITE : spot.look == 2 || spot.look == 3 ? Color{150, 150, 150, 1} : PINK);
-    }
+    const auto dots = [](bool trail) {
+        for (const State::Spot& spot : S.spots) {
+            if ((spot.look >= 4 && spot.look != 6) != trail)
+                continue;
+            const double x = spot.x * ui::width(), y = spot.y * 1080, r = spot.look == 6 ? 16 : spot.look >= 4 ? 7 : spot.look == 1 ? 12 : 9;
+            ui::shape("circle", x - r - 2, y - r - 2, r * 2 + 4, r * 2 + 4, INK);
+            ui::shape("circle", x - r, y - r, r * 2, r * 2, spot.look == 5 || spot.look == 0 ? WHITE : spot.look == 2 || spot.look == 3 ? Color{150, 150, 150, 1} : PINK);
+        }
+    };
     const auto tag = [](const std::string& text, double x, double y, double cap) {
         ui::rect(x - 6, y - 6, static_cast<double>(text.size()) * cap * 0.95 + 12, cap + 12, INK);
         ui::plain(text, x, y, ui::cap_size(cap), WHITE);
     };
-    for (const State::Spot& spot : S.spots) {
-        const double x = spot.x * ui::width(), y = spot.y * 1080;
-        if (spot.look == 6)
-            tag("WALKS HERE", x + 24, y - 8, 15);
-        else if (spot.look == 1)
-            tag(spot.text + " left, next", x + 20, y - 8, 15);
-        else if (spot.look < 4)
-            tag(spot.text + (spot.look == 2 ? " later" : spot.look == 3 ? " skipped" : ""), x + 14, y - 6, 12);
-    }
     const double left = 40, top = 50, step = 30, cap = 15;
     const double high = 24 + step * static_cast<double>(S.facts.size()) + (S.notes.empty() ? 0 : 14 + 25 * static_cast<double>(S.notes.size()));
     ui::rect(left - 16, top - 12, 800, high, {0, 0, 0, 0.72});
@@ -5052,6 +5559,17 @@ static void draw_debug()
     y += 12;
     for (const State::Note& note : S.notes)
         ui::plain(fmt("%.0fs  ", S.clock - note.at) + note.text, left, y, ui::cap_size(12), {200, 200, 200, 1}), y += 25;
+    dots(false);
+    for (const State::Spot& spot : S.spots) {
+        const double x = spot.x * ui::width(), y = spot.y * 1080;
+        if (spot.look == 6)
+            tag("WALKS HERE", x + 24, y - 8, 15);
+        else if (spot.look == 1)
+            tag(spot.text + " left, next", x + 20, y - 8, 15);
+        else if (spot.look < 4)
+            tag(spot.text + (spot.look == 2 ? " later" : spot.look == 3 ? " skipped" : ""), x + 14, y - 6, 12);
+    }
+    dots(true);
 }
 
 static void order_rob(Handle my_ped)
@@ -5063,6 +5581,9 @@ static void order_rob(Handle my_ped)
         return show("Nothing left to rob here");
     say(fmt("rob: ordered, site %08X, you have: %s", site, bag_list(bags_of(my_ped)).c_str()));
     S.robbing = Robbing{site, S.clock};
+    host::remove("swing_wall"), host::remove("swing_bench"); // kept by 1.9.24
+    if (const std::string why = host::swings_start(); !why.empty())
+        status("rob swing", "the game's own only: " + why);
     if (!speaks(my_ped) && !speaks(partner_now()))
         speak(my_ped, partner_now(), WATCHING, false);
 }
@@ -5082,7 +5603,7 @@ static void add_rob_prompt(Handle my_ped)
             continue;
         S.rob_prompt = new_prompt(kind, my_ped), S.rob_from = S.clock;
         if (S.rob_prompt != 0)
-            dress_prompt(S.rob_prompt, S.robbing ? "STOP ROBBING" : "ROB THE PLACE");
+            dress_prompt(S.rob_prompt, with_key(S.robbing ? "STOP ROBBING" : "ROB THE PLACE", ROB).c_str());
         return;
     }
     status("rob", "no row is free for R2");
@@ -5092,11 +5613,12 @@ static void add_rob_prompt(Handle my_ped)
 // game's own row to hand over a bag.
 static void sync_rush(Handle my_ped, Handle partner)
 {
-    const bool down = host::pad_down("RT"), pressed = down && !S.rush_down;
+    const bool down = is_down(RUSH), pressed = down && !S.rush_down;
     S.rush_down = down;
     S.rush_hint.reset();
+    const bool armed = call("WEAPON::IS_PED_ARMED", "h,i32->b", {my_ped, 7}).yes(), shoots = uses(RUSH, "RT") || (own_key(RUSH) && S.keys[RUSH] == "MOUSE1");
     const char* why = !S.robbing ? "no robbery" : S.menu_open || S.clock - S.robbing->from < 0.25 ? "the menu" : in_vehicle(my_ped) ? "in a vehicle" : !alive(partner) || apart(my_ped, partner) > 15 ? "too far"
-        : call("WEAPON::IS_PED_ARMED", "h,i32->b", {my_ped, 7}).yes() ? "you hold a weapon" : nullptr;
+        : armed && shoots ? "you hold a weapon, and the button for it shoots" : !host::pad_down("LT") && !host::key_down("MOUSE2") ? "you don't look at them with L2" : nullptr;
     if (S.robbing)
         status("rush row", why ? std::string("not there: ") + why : "there when you look at them");
     if (why)
@@ -5104,13 +5626,19 @@ static void sync_rush(Handle my_ped, Handle partner)
     const Ret at = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {partner, true});
     float where[4], x = 0, y_at = 0;
     std::memcpy(where, at.r, 16);
-    if (!at.ok || !on_screen(where, x, y_at) || std::abs(x - 0.5) > 0.2 || std::abs(y_at - 0.5) > 0.45)
+    // Who the game has you look at. Not always known, and up close the middle of them is off the screen: either will do.
+    Buf<16> target;
+    const bool theirs = call("PLAYER::GET_PLAYER_INTERACTION_TARGET_ENTITY", "i32,buf,b,b->b", {call("PLAYER::GET_PLAYER_INDEX", "->i32").i(), target, false, false}).yes() && std::memcmp(target.d, static_cast<const void*>(&partner), 16) == 0;
+    const bool seen = at.ok && on_screen(where, x, y_at) && std::abs(x - 0.5) < (armed ? 0.12 : 0.35);
+    status("rush look", fmt("the game says it is them: %s, in the picture: %s", tf(theirs), tf(seen)));
+    if (!theirs && !seen)
         return;
     shown_button();
     S.rush_hint = State::RushHint{S.robbing->rush};
     static const u32 HITS[] = {host::joaat("INPUT_ATTACK"), host::joaat("INPUT_MELEE_ATTACK"), host::joaat("INPUT_MELEE_ATTACK_LIGHT"), host::joaat("INPUT_MELEE_ATTACK_HEAVY")}; // no blow for your partner
-    for (u32 control : HITS)
-        call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, control, true});
+    if (shoots)
+        for (u32 control : HITS)
+            call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, control, true});
     if (!pressed)
         return;
     S.robbing->rush = !S.robbing->rush;
@@ -5126,7 +5654,7 @@ static void sync_rush(Handle my_ped, Handle partner)
 static void sync_rob()
 {
     S.part = "rob";
-    const bool r2 = host::pad_down("RT"), pressed = r2 && !S.r2_down;
+    const bool r2 = is_down(ROB), pressed = r2 && !S.r2_down;
     S.r2_down = r2;
     if (S.broken["rob"]) {
         S.rob_prompt = 0, S.robbing.reset();
@@ -5167,7 +5695,7 @@ static void sync_rob()
             S.last_status.erase("rob");
             order_rob(my_ped);
         } else {
-            give_button(S.rob_prompt, ROB_ROWS[S.rob_row], R2_NAMES, S.r2_number, "rob button");
+            give_act(S.rob_prompt, ROB_ROWS[S.rob_row], ROB, S.r2_number, R2_NAMES, "rob button");
             place_prompt();
             if (S.rob_from != NEVER && S.clock - S.rob_from > 0.25) {
                 S.rob_from = NEVER;
@@ -5186,7 +5714,7 @@ static void sync_rob()
         remove_rob_prompt();
         S.last_status.erase("rob");
     }
-    if (S.rob_prompt != 0 || (S.keep_r2 && r2)) { // R2 is for the menu now, not for shooting
+    if ((S.rob_prompt != 0 || (S.keep_r2 && r2)) && uses(ROB, "RT")) { // R2 is for the menu now, not for shooting
         static const u32 ATTACK = host::joaat("INPUT_ATTACK");
         call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", {0, ATTACK, true});
         S.keep_r2 = true;
@@ -5208,14 +5736,16 @@ static void sync_rob()
         return;
     }
     bool other = false;
-    for (const char* button : {"A", "B", "X", "Y", "LB", "LT"})
+    for (const char* button : {"A", "B", "X", "Y", "LB"})
         other = other || host::pad_down(button);
-    if (S.menu_open && other)
+    if (S.menu_open && (other || is_down(SEAT)))
         return end_robbing("another order", false);
     if (host::mission() || swapping())
         return end_robbing(host::mission() ? "a mission" : "you switch characters", false);
     if (!in_cutscene())
         sweep(partner);
+    if (S.robbing->now && !in_cutscene())
+        scout(partner); // every time: ten times a second it wasn't through before they left some cases
     if (S.clock >= S.robbing->next && !in_cutscene()) {
         S.robbing->next = S.clock + 0.1;
         follow_robbing(my_ped, partner);
@@ -5314,7 +5844,9 @@ static void mod_start()
         value = key != "debug" && host::get(key); // that one is for testing: always off at the start
     if (host::get("seat_apart")) // the mod or the game stopped while your partner waited in a car
         S.mend_at = 5;
+    read_binds();
     make_menu();
+    show_binds();
     say(std::string("Better Crims ") + VERSION + " loaded");
 }
 
@@ -5338,7 +5870,10 @@ static void mod_tick(double dt)
     if (!in_cutscene())
         S.awake += dt;
     timed("wheel", sync_wheel);
+    shown_button(), ask_key();
+    sync_page();
     timed("first person", sync_first);
+    timed("fov", sync_fov);
     timed("wall", sync_wall);
     timed("menu", sync_menu);
     timed("seat", sync_seat);

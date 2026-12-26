@@ -26,5 +26,5 @@ out = pathlib.Path(tempfile.mkdtemp())
 (out / "all.luau").write_text(text, encoding="utf-8")
 exe = out / "checks"
 subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", *os.environ.get("CXXFLAGS", "").split(), "-DBETTER_CRIMS_TEST", str(here / "src/better_crims.cpp"),
-    *(f"-I{luau}/{d}/include" for d in ("VM", "Compiler", "Common")), f"-L{build}", "-lLuau.Compiler", "-lLuau.Ast", "-lLuau.Bytecode", "-lLuau.VM", "-lLuau.Common", "-lpthread", "-o", str(exe)], check=True)
+    f"-I{here / 'vise/kit'}", *(f"-I{luau}/{d}/include" for d in ("VM", "Compiler", "Common")), f"-L{build}", "-lLuau.Compiler", "-lLuau.Ast", "-lLuau.Bytecode", "-lLuau.VM", "-lLuau.Common", "-lpthread", "-o", str(exe)], check=True)
 sys.exit(subprocess.run([str(exe), str(out / "all.luau")]).returncode)

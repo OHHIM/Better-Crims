@@ -1,53 +1,140 @@
 # Better Crims
 
-A mod for GTA VI that makes your partner keep up with you, adds an order to their menu, and gives you a first person view.
+A mod for GTA VI that makes your partner keep up with you, adds two orders to their menu, and gives you a first person view.
 
-When you take a gun from the trunk, change clothes, put on a mask or stow a bag, your partner does the same. It works whether you play as Jason or Lucia. Every feature has its own switch and is off until you turn it on.
+When you take a gun from the trunk, change clothes, put on a mask or stow a bag, your partner does the same. You can send them to the passenger seat, or tell them to rob the store you are in. It works whether you play as Jason or Lucia. Every feature has its own switch and is off until you turn it on.
 
-![Eight clips playing together. Quick equip: Lucia takes both guns from the trunk wheel and Jason ends up with his two. Preferred guns: a pink star marks a gun in the wheel. Clean clothes: Jason changes outfit after Lucia does. Masks: Jason covers his face when Lucia puts on a mask. Bags in the trunk: Jason stows his bag after Lucia. First person while aiming: the view goes from third person to down the sights to first person. First person while walking: the view looks behind, then goes back to third person. Passenger seat: Jason picks Passenger Seat in the partner menu and Lucia gets into the car, then he picks Get Out and she gets out.](docs/images/better-crims.webp)
+![Ten clips, one after the other. Preferred guns: Lucia marks a gun in the trunk wheel with a pink star and takes it out. Quick equip: Lucia takes both guns with one press and Jason has his two as well. Clean clothes: Lucia changes at the trunk and Jason changes after her. Masks: Jason covers his face when Lucia puts on a mask. Bags in the trunk: Lucia stows her bag and Jason stows his. Passenger seat: Jason sends Lucia to the passenger seat and calls her out again. Rob the place: Lucia gives the order and Jason smashes a display case and fills his bag. Rush: Lucia tells Jason to hurry. First person while aiming, and first person while walking.](docs/images/better-crims.webp)
 
 [**Download the latest release**](https://github.com/OHHIM/Better-Crims/releases/latest)
+
+- [Features](#features)
+- [Rob the place](#rob-the-place)
+- [Rush](#rush)
+- [Passenger seat](#passenger-seat)
+- [Guns](#guns)
+- [Clothes and masks](#clothes-and-masks)
+- [Bags](#bags)
+- [First person](#first-person)
+- [Settings and buttons](#settings-and-buttons)
+- [Install](#install)
 
 ## Features
 
 | Feature | What it does | Switch in the menu |
 |---|---|---|
-| Quick equip | Tap D-pad left (left arrow on keyboard) in the trunk wheel to take out both of your preferred guns. Your partner takes theirs too. | Take long guns from the trunk |
-| Preferred guns | Each character has one long gun for each of the two slots. Highlight it in the trunk wheel and press Triangle (Y on Xbox, F on keyboard). A pink star marks it. When you take a long gun out, your partner takes theirs for that slot. | Take long guns from the trunk |
-| Clean clothes | Change at your vehicle into clothes the police don't recognise. If they know what your partner is wearing, your partner changes into a saved outfit they don't know. | Change out of known clothes |
-| | The same, but your partner changes every time you do. | Always change with you |
-| Masks | The game gives your partner a gaiter or bandana when you put on a full mask. With this on, they add the hat and glasses they wore last. Take yours off and all of theirs comes off. | Hat and glasses with a gaiter |
-| Bags in the trunk | Put a stash bag in the trunk of any vehicle and your partner puts theirs in too, as many as fit. | Partner stows bags too |
-| Full bags | Fill your stash bag and you hand it to your partner without opening a menu. Each of you can carry two. | Hand over full bags |
-| Passenger seat | Send your partner to the passenger seat of your last car, and call them out again. [How it works](#passenger-seat). | Send partner to the passenger seat |
-| First person | Switch to first person on foot or while aiming. [How it works](#first-person-controls). | First person with R3 |
+| [Rob the place](#rob-the-place) | Your partner empties the display cases or the tills of the store you are in and hands you each full bag. | Tell your partner to rob the place |
+| [Rush](#rush) | They hurry while they rob, but lose some of the loot. | The same switch |
+| [Passenger seat](#passenger-seat) | Send your partner to the passenger seat, and call them out again. | Send partner to the passenger seat |
+| [Preferred guns](#guns) | One long gun for each slot, for each character. When you take yours out of the trunk, your partner takes theirs. | Take long guns from the trunk |
+| [Quick equip](#guns) | One press in the trunk wheel takes out both of your preferred guns. | Take long guns from the trunk |
+| [Clean clothes](#clothes-and-masks) | You change into clothes the police don't know, and your partner does too. | Change out of known clothes, Always change with you |
+| [Masks](#clothes-and-masks) | You put on a full mask, and your partner adds a hat and glasses to their gaiter or bandana. | Hat and glasses with a gaiter |
+| [Bags in the trunk](#bags) | You stow a stash bag, and your partner stows theirs. | Partner stows bags too |
+| [Full bags](#bags) | Your stash bag is full, and you hand it to your partner without opening a menu. | Hand over full bags |
+| [First person](#first-person) | First person on foot and while aiming, with a field of view slider. | First person with R3 |
+| [Pause menu page](#settings-and-buttons) | All settings and buttons on a page of their own in the pause menu. | Always there |
 
-The same menu has three buttons that do something once, right away: change your partner's outfit, hand over your bag, and have your partner stow their bags.
+## Rob the place
 
-### Passenger seat
+![Lucia opens Jason's menu in a jewellery store and picks Rob The Place. He smashes a display case, empties it into his bag and goes on to the next one.](docs/images/rob-the-place.webp)
+
+In a store, hold D-pad right to open your partner's menu and press R2 (RT on Xbox) for Rob The Place.
+
+- They go from case to case, smash the glass and empty each one into their stash bag, until nothing is left.
+- In a store without display cases they empty the tills. In a jewellery store they leave the till alone.
+- They plan their way through the store, and climb over a counter when that is shorter than walking around it.
+- When their bag is full, they hand it to you and go on. If you have no room, they keep it in their hand and fill another.
+- You can keep your gun out while they work.
+
+To stop them, press the button in their menu again or give them any other order. The order isn't there during missions, or while you are in a vehicle.
+
+## Rush
+
+![Lucia looks at Jason while he robs the store and presses the Rush button. The prompt changes to Slow Down and he takes more from each case at a time.](docs/images/rush.webp)
+
+While your partner robs a store, hold L2 (LT on Xbox) and look at them. Above their name is a new prompt, Rush. Press R2 (RT on Xbox) and they hurry.
+
+| | Normal | Rush |
+|---|---|---|
+| Takes from a case | A third at a time | Half at a time |
+| A case with fewer than five pieces | As above | Everything in one grab |
+| Loot | Keeps all of it | Loses one grab in five |
+
+Press it again to slow them down.
+
+R2 is also the button to shoot, so with a gun in your hand the prompt is only there if you put Rush on [another button](#settings-and-buttons). In the clip it is on R1.
+
+## Passenger seat
 
 Hold D-pad right to open your partner's menu, then press L2 (LT on Xbox). What it does depends on where your partner is.
 
 | Your partner is | The menu says | They |
 |---|---|---|
-| On foot | Passenger Seat | Go to the last car you used, however far it is, get in and wait for you |
+| On foot | Passenger Seat | Get into the car you stand next to and wait for you. If there is none, they go to the last car you used, however far it is. If that one is gone, they take another car near you. |
 | At the wheel | Move Over | Slide across to the passenger seat. You Drive sends them back. |
 | In any other seat | Get Out | Get out and follow you again |
 
-Both of you say something when you give the order. The order isn't there while you're in a vehicle yourself. I have only tried it on a controller.
+Both of you say something when you give the order. The order isn't there while you're in a vehicle yourself. [Watch the clip](docs/images/passenger-seat.webp).
 
-### First person controls
+## Guns
+
+**Preferred guns.** Each character has one long gun for each of the two slots. Highlight it in the trunk wheel and press Triangle (Y on Xbox, F on keyboard). A pink star marks it, here and in the normal weapon wheel. Play as your partner to set theirs. From then on, when you take a long gun out of the trunk, your partner takes theirs for that slot. [Watch the clip](docs/images/preferred-guns.webp).
+
+**Quick equip.** Tap D-pad left (left arrow on keyboard) in the trunk wheel to take out both of your preferred guns at once. Your partner takes theirs too. [Watch the clip](docs/images/quick-equip.webp).
+
+## Clothes and masks
+
+**Clean clothes.** Change at your vehicle into clothes the police don't recognise. If they know what your partner is wearing, your partner changes into a saved outfit they don't know. With Always change with you on, your partner changes every time you do, also when their own clothes are fine. Your partner needs saved outfits for this. [Watch the clip](docs/images/clean-clothes.webp).
+
+**Masks.** The game gives your partner a gaiter or bandana when you put on a full mask. With this on, they add the hat and glasses they wore last. Take yours off and all of theirs comes off. [Watch the clip](docs/images/masks.webp).
+
+The menu also has a button that changes your partner's outfit right away.
+
+## Bags
+
+**Bags in the trunk.** Put a stash bag in the trunk of any vehicle and your partner puts theirs in too, as many as fit. [Watch the clip](docs/images/bags-in-the-trunk.webp).
+
+**Full bags.** Fill your stash bag and you hand it to your partner without opening a menu. Each of you can carry two.
+
+The menu also has two buttons that work right away: hand over your bag, and have your partner stow their bags.
+
+## First person
 
 R3 is a click of the right stick.
 
 | When | R3 does this |
 |---|---|
-| Walking | Switches between third and first person |
+| Walking, or in a car | Switches between third and first person |
 | Aiming | Goes from third person to down the sights or scope, then to first person with the gun lower, then back to third person |
 | Held | Looks behind you, as in the normal game |
 | With L3 | Focus, as in the normal game |
 
-First person stays on when you stop aiming, until you click R3 again. If a wall is right in front of you, the gun won't fire, so you can't shoot through it.
+First person stays on when you stop aiming, until you click R3 again. If a wall is right in front of you, the gun won't fire, so you can't shoot through it. Watch the clips: [aiming](docs/images/first-person-aiming.webp), [walking](docs/images/first-person-walking.webp).
+
+**Field of view.** A slider sets how wide you see in first person, from 60 to 120 degrees. 84 is the game's own. Zooming in while you aim stays as strong as it was. If you set a first person field of view in VODKA or Larp-More-Better, the mod uses that one until you move the slider.
+
+If your launcher holds the game in first person by itself, R3 can't take you out of it. The mod tells you when that happens. In VODKA the key for that is F7.
+
+## Settings and buttons
+
+There are two places for the settings, and they stay the same in both.
+
+- **The pause menu.** Better Crims has its own row there, with a gear. The page looks like the game's settings and has three tabs: Partner, Camera and Buttons. L1 and R1 change tabs. Square sets one row back to normal. Hold Triangle to set everything back to normal, which also turns all features off.
+- **The VISE mods menu.** Go to Extensions & Custom Menus, then Better Crims. The buttons that do something right away are only here.
+
+You can change the button and the key for everything the mod does. Choose the row, then press the button, key or mouse button you want.
+
+| Action | Controller | Xbox | Keyboard |
+|---|---|---|---|
+| Set preferred gun | Triangle | Y | F |
+| Quick equip | D-pad left | D-pad left | Left arrow |
+| First person | R3 | RS | Not set |
+| Passenger seat | L2 | LT | Not set |
+| Rob the place | R2 | RT | Not set |
+| Rush | R2 | RT | Not set |
+
+Passenger seat and Rob the place can only go on L2, R2, L3 or R3, because the other buttons already do something in that menu.
 
 ## Install
 
@@ -55,18 +142,22 @@ You need GTA VI, Xbox build 1.0.2.1, on PC and [VISE](https://github.com/letilav
 
 1. Close the game.
 2. Download `better_crims.asi` from the [latest release](https://github.com/OHHIM/Better-Crims/releases/latest) and put it in your launcher's `plugins` folder.
-3. Start the game and open the VISE mods menu. Go to Extensions & Custom Menus, then Better Crims.
+3. Start the game, open the pause menu and choose Better Crims.
 4. Turn on what you want.
+
+To update, close the game and replace `better_crims.asi`. Your settings are kept.
 
 To remove the mod, close the game and delete `better_crims.asi` and `better_crims.json` from the `plugins` folder.
 
 ## Good to know
 
 - Your partner does nothing during missions or cutscenes.
-- Your partner needs saved outfits before they can change into one.
+- If your partner disappears, their bags can go with them. Put the bags in the trunk before you leave.
+- If a chair is in front of a display case, your partner may take the loot without breaking the glass.
 - If you aim near a safehouse in first person, the gun can sit in the wrong place. Third person is fine there.
-- I made and tested it with VODKA 0.9.2 and a PlayStation controller. I have not tried other launchers or builds, and the button pictures are untested on other controllers.
-- No game files are changed. The mod edits a few bytes of two game scripts in memory: one so quick equip puts each gun in the right slot, one so your mask doesn't take off your partner's hat and glasses. If the game version is different, it leaves them alone.
+- I made and tested it with VODKA and a PlayStation controller. I have not tried other launchers or builds, and the button pictures are untested on other controllers. I have mostly tested robbing in jewellery stores.
+- If something goes wrong in a robbery, press End to show what your partner is doing and send me a picture with your `vise.log`. It is off every time the game starts.
+- No game files are changed. The mod edits a few bytes of two game scripts in memory: one so quick equip puts each gun in the right slot, one so your mask doesn't take off your partner's hat and glasses. Through VISE it also steps in at two places in the game's code: one for the first person field of view, one so your partner always swings at the glass. If the game version is different, it leaves them alone.
 
 ## Build it yourself
 

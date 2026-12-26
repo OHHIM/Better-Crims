@@ -174,7 +174,29 @@ static void menu(const char* f, std::initializer_list<const char*> texts, int va
 }
 void menu_begin(const char* id, const char* title, const char* about) { menu("begin", {id, title, about}); }
 void menu_toggle(const char* id, const char* label, const char* about, bool value) { menu("toggle", {id, label, about}, value); }
-void menu_action(const char* id, const char* label, const char* about) { menu("action", {id, label, about}); }
+static bool g_menu_skip_action;
+void menu_action(const char* id, const char* label, const char* about) { if (g_menu_skip_action) return; menu("action", {id, label, about}); }
+void menu_number(const char*, const char*, const char*, int, int, int) {}
+void menu_page(int page) { g_menu_skip_action = page != 0; }
+void menu_list(const char*, const char*, const char*, const std::vector<std::string>&, int) {}
+void menu_header(const char*) {}
+void menu_label(const char* id, const std::string& label) { lua_getglobal(L, "LABELS"); if (lua_istable(L, -1)) { lua_pushstring(L, label.c_str()); lua_setfield(L, -2, id); } lua_pop(L, 1); }
+void menu_pick(const char*, int) {}
+void menu_go(int page) { lua_pushnumber(L, page); lua_setglobal(L, "PAGE"); }
+std::string pressed_key() { for (const char* k : {"LEFT", "W", "A", "S", "D", "F", "G", "V", "Q", "E", "TAB", "SPACE", "SHIFT", "MOUSE1", "MOUSE2", "ESCAPE", "BACKSPACE"}) if (key_down(k)) return k; return ""; }
+bool any_key() { return !pressed_key().empty(); }
+static double g_number(const char* field) { lua_getglobal(L, field); const double v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
+void menu_show(const char*, bool value) { lua_pushboolean(L, value); lua_setglobal(L, "FOV_SWITCH"); }
+std::string fov(double across) { lua_pushnumber(L, across); lua_setglobal(L, "FOV_NOW"); return ""; }
+std::string fov_seen() { return ""; }
+std::string swings_start() { return ""; }
+void swings_for(u64, u32) {}
+Swings swings() { return {}; }
+static std::vector<page::Tab> g_pages;
+static std::vector<page::Event> g_page_events;
+void page_give(std::vector<page::Tab> tabs, bool, bool) { g_pages = tabs; lua_pushinteger(L, static_cast<int>(tabs.size())); lua_setglobal(L, "PAGES"); }
+std::vector<page::Event> page_events() { return std::exchange(g_page_events, {}); }
+int launcher_fov(std::string& where) { where = "VODKA"; return static_cast<int>(g_number("FOV_LAUNCHER")); }
 void menu_end() { menu("finish", {}); }
 void menu_poll() { menu("poll", {}); }
 } // namespace host
@@ -228,6 +250,23 @@ int main(int argc, char** argv)
     L = luaL_newstate();
     luaL_openlibs(L);
     const auto give_lua = [](const char* name, lua_CFunction f) { lua_pushcfunction(L, f, name); lua_setglobal(L, name); };
+    // PAGE_CHANGE(id, value, pad, key): something was changed on the page in the pause menu. PAGE_ROW(id): its value, pad, key
+    give_lua("PAGE_CHANGE", [](lua_State* l) {
+        for (const auto& t : host::g_pages)
+            for (const auto& r : t.rows)
+                if (r.id == luaL_checkstring(l, 1))
+                    host::g_page_events.push_back({r.id, r.kind, static_cast<int>(lua_tonumber(l, 2)), luaL_optstring(l, 3, ""), luaL_optstring(l, 4, "")});
+        return 0;
+    });
+    give_lua("PAGE_ROW", [](lua_State* l) {
+        for (const auto& t : host::g_pages)
+            for (const auto& r : t.rows)
+                if (r.id == luaL_checkstring(l, 1)) {
+                    lua_pushnumber(l, r.value), lua_pushstring(l, r.pad.c_str()), lua_pushstring(l, r.key.c_str());
+                    return 3;
+                }
+        return 0;
+    });
     give_lua("NUMBER_AT", [](lua_State* l) { // 4 bytes of the mod's own
         unsigned v = 0;
         std::memcpy(&v, reinterpret_cast<const void*>(static_cast<uintptr_t>(lua_tonumber(l, 1))), 4);
@@ -261,6 +300,7 @@ int main(int argc, char** argv)
     give_lua("MOD_START", [](lua_State*) { mod_start(); return 0; });
     give_lua("MOD_TICK", [](lua_State* l) { mod_tick(lua_tonumber(l, 1)); return 0; });
     give_lua("MOD_DRAW", [](lua_State*) { if (ui::g_draw) ui::g_draw(); return 0; });
+    give_lua("MOD_NUMBER", [](lua_State* l) { menu_number_event(lua_tostring(l, 1), static_cast<int>(lua_tonumber(l, 2))); return 0; });
     give_lua("MOD_MENU", [](lua_State* l) { menu_event(lua_tostring(l, 1), lua_toboolean(l, 2)); return 0; });
     give_lua("MOD_UNLOAD", [](lua_State*) { release_look(); return 0; });
     size_t size = 0;

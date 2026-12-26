@@ -1,14 +1,28 @@
 # Changelog
 
-## 1.9.20-rc.1
+## 1.10.0
 
-Test version.
+Includes everything from the 1.9.20-rc.1 test version.
 
-- Robbing stores: a new order in your partner's menu, on R2. They empty the display cases into their stash bag, or the tills in a store without any, and hand you the bag when it is full.
-- Rush: look at your partner with no weapon in your hand and press R2 while they rob. They are faster, but lose one grab in five.
-- Passenger seat: if your last car is gone, your partner takes another car near you.
+New:
+
+- Rob the place: a new order in your partner's menu, on R2. They smash the display cases and empty them into their stash bag, or the tills in a store without any, and hand you the bag when it is full. They climb over a counter when that is shorter.
+- Rush: hold L2 and look at your partner while they rob, then press R2. They take more at a time, but lose one grab in five.
+- A page in the pause menu with all settings and buttons.
+- You can choose the button and key for everything the mod does.
+- First person has a field of view slider, from 60 to 120 degrees. It can also use the one from your launcher.
 - First person: a short click of R3 also works in a car.
-- F7 shows what your partner is doing in a robbery. It is off when the game starts.
+
+Changed:
+
+- Passenger seat: your partner gets into the car you stand next to. If there is none, they go to your last car, and if that one is gone, to another car near you.
+
+Fixed since the test version:
+
+- Your partner now smashes the glass at almost every case, also when you have your gun out.
+- They no longer walk all the way around after climbing a counter.
+- The Rush prompt no longer disappears.
+- The key that shows what your partner is doing is now End. F7 is also a key of VODKA.
 
 ## 1.8.7
 
