@@ -88,12 +88,13 @@ R2 is also the button to shoot, so with a gun in your hand the prompt is only th
 
 In a store with an alarm, a camera recorder or guards, open the [Crims page](#the-crims-page) and press Circle (B on Xbox).
 
-- They go to the alarm panel and switch it off, and take the tape out of the camera recorder.
+- They switch off the alarm panel and take the tape out of the camera recorder, whichever is closest to them first.
 - They have no gun in their hands while they do it.
 - If a guard is near it, they shoot the guard in the leg and go on. The guard lives.
 - In a store without an alarm and a recorder, like most banks, the order is Take Out The Guards. Your partner shoots the nearest guard about a second and a half after a warning, then goes on to the next. The side of the screen that guard is on turns pink, and the pink gets smaller until the shot. Guards who give up are left alone.
 - At a locked door they use a snap gun, or a screwdriver at one that rolls up. You finish the prompt on your screen. They can't open doors that need explosives.
 - To open one door and nothing else, look at it and press Square (X on Xbox) on the Crims page.
+- Small words near the bottom of the screen tell you when the alarm is off and when the tape is out.
 - To stop them, press the button on the Crims page again.
 
 This is still being tested, see [Good to know](#good-to-know).

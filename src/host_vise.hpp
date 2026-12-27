@@ -358,7 +358,8 @@ void subtitle(const std::string& text)
     std::string why;
     const std::string words = text.substr(0, 512);
     const Arg args[] = {static_cast<u64>(reinterpret_cast<uintptr_t>(words.c_str())), 4000};
-    invoke(0x5649534553554231ull, args, 2, out, why); // VISE's own subtitle call
+    if (!invoke(0x5649534553554231ull, args, 2, out, why) || !out.yes()) // VISE's own subtitle call
+        log_line("[BC] text: VISE did not show \"" + words.substr(0, 80) + "\"" + (why.empty() ? "" : ": " + why), VISE_LOG_WARN);
 }
 
 bool mission()

@@ -384,14 +384,15 @@ struct Robbing {
 // Your partner at the security of a store, see security.hpp.
 struct Securing {
     enum Step { PLAN, TO_DOOR, PICK, THROUGH, TO_THING, OFF, GUARD };
-    struct Door { Handle prop; u64 id = 0; double wide = 1; std::array<float, 4> middle{}, lock{}, sides[2]{}, front[2]{}; double open = 0; bool locked = false, failed = false, pushed = false; int tool = 0; };
+    struct Door { Handle prop; u64 id = 0; double wide = 1; std::array<float, 4> middle{}, lock{}, sides[2]{}, front[2]{}; double open = 0; bool locked = false, failed = false, pushed = false; int tool = 0; double size = 0; }; // size: how wide it is, also when that is a garage
     u32 site = 0;
     double from = 0, since = 0, next = 0, next_guard = 0;
     Step step = PLAN;
     std::string doing;
     std::vector<std::pair<int, int>> all;
-    std::set<std::pair<int, int>> skipped;
+    std::set<std::pair<int, int>> skipped, put_off; // left out, and left for later as something else was nearer
     std::optional<std::pair<int, int>> now;
+    bool look_again = false; // they went through a door: is something else nearer now?
     std::array<float, 4> at{}, goal{}; // the thing, and where they walk
     std::vector<Door> doors;
     int door = -1;
@@ -431,7 +432,10 @@ struct Securing {
     size_t dictionary = 0; // of those the clip can be in
     double clip_from = NEVER, next_away = 0;
     std::optional<Handle> guard, hunted;
-    double breather = 0, next_look = 0, next_people = 0;
+    double breather = 0, next_look = 0, next_people = 0, next_push = 0;
+    bool inside = false; // they went through a door: ways found from outside say nothing any more
+    bool sent_on = false; // in an open door they stood still in
+    bool in_door = false; // a guard came between while they went through a door
     std::map<u64, double> through; // people they can walk through
     bool hunt = false; // no panel or recorder: the guard himself
     double next_walk = 0, hunt_from = 0;
@@ -451,11 +455,12 @@ struct Scouting {
     std::vector<Way> ways;
     std::vector<std::array<float, 4>> none; // places without a way
     std::array<float, 4> asked_from{};
+    std::optional<std::pair<int, int>> besides; // looked for while they are busy with this one: the way to what comes after it
     double look_again = 0;
     std::string words = "waiting for the store to load";
 };
 struct State {
-    std::optional<Scouting> scouting;
+    std::optional<Scouting> scouting, scouted; // the second: of the other thing there, from when that was the nearest
     struct Till { int left = -1, full = 0; double fell = -100; std::set<u64> around; };
     std::set<u64> put_down; // guards your partner took out
     struct Loose { u32 site; int till; Handle what; int worth; u32 item; bool given_up; }; // money somebody took out of a till
@@ -487,6 +492,8 @@ struct State {
     std::map<u32, int> best_way; // by clip: how that animation could be seen
     struct Glow { int side; double x, y, size, strength; }; // side: 0 on the guard, 1 the left edge, 2 the right, 3 the bottom; the size of a band in parts of the screen
     std::optional<Glow> glow; // where the guard is they are about to shoot
+    struct Notice { std::string text; double from = 0; };
+    std::optional<Notice> notice; // a few small words near the bottom of the screen, for a moment
     std::optional<RushHint> rush_hint; // while you aim at your partner with empty hands
     bool rush_down = true;
     struct Side { u64 at; std::array<float, 2> was, is; std::pair<int, int> of; };
@@ -1258,6 +1265,22 @@ static void draw_wheel()
     }
 }
 
+// Small words over the bottom of the screen. They take no buttons and stop nothing: the game's own hint box covered the screen and held
+// you in place (seen in game).
+constexpr double NOTICE_TIME = 3.5, NOTICE_FADE = 0.4, NOTICE_TOP = 800; // over the subtitles, also when those have three lines
+static void draw_notice()
+{
+    if (!S.notice)
+        return;
+    const double age = S.clock - S.notice->from, seen = std::clamp(std::min(age, NOTICE_TIME - age) / NOTICE_FADE, 0.0, 1.0);
+    const double edges[5][2] = {{-1.5, -1.5}, {1.5, -1.5}, {-1.5, 1.5}, {1.5, 1.5}, {0, 0}}; // a dark edge, then the words
+    for (const auto& d : edges) {
+        Color c = d[0] == 0 ? WHITE : EDGE;
+        c[3] *= seen;
+        ui::text(S.notice->text, ui::width() / 2 + d[0], NOTICE_TOP + d[1], ui::cap_size(14), c);
+    }
+}
+
 static void draw_debug();
 static void draw_all()
 {
@@ -1265,6 +1288,7 @@ static void draw_all()
     // took them all, and this row was gone (seen in game). So that view comes last, and in it the trail.
     const struct Last { ~Last() { draw_debug(); } } last;
     draw_wheel();
+    draw_notice();
     if (S.glow && S.glow->side == 0) { // on the guard: circles over each other
         for (int i = 0; i < 16; i++) {
             const double r = S.glow->size * (1 - i * 0.06);
@@ -6239,8 +6263,10 @@ static void mod_tick(double dt)
     timed("survey", sync_survey);
     timed("debug", [] { look_at_robbing(), look_where(); });
     // the first seconds let VISE fetch the game's font and buttons; after that it only runs while something is drawn
-    if (S.kit_ok && (S.view || !S.made.empty() || S.rush_hint || !S.facts.empty() || S.drawn || S.clock < 30)) {
-        S.drawn = S.view.has_value() || !S.made.empty() || S.rush_hint || !S.facts.empty();
+    if (S.notice && S.clock - S.notice->from > NOTICE_TIME)
+        S.notice.reset();
+    if (S.kit_ok && (S.view || S.notice || !S.made.empty() || S.rush_hint || !S.facts.empty() || S.drawn || S.clock < 30)) {
+        S.drawn = S.view.has_value() || S.notice || !S.made.empty() || S.rush_hint || !S.facts.empty();
         timed("drawing", [&] { S.kit_ok = ui::tick(dt, draw_all); });
         if (!S.kit_ok)
             say("wheel: drawing failed, messages are used instead");
