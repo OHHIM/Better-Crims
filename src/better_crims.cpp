@@ -188,7 +188,7 @@ void plain(const std::string& text, double left, double top, double size, const 
 void label(const std::string& text, double left, double top, double size); // like the words of a hint, from the left
 } // namespace ui
 
-constexpr const char* VERSION = "1.12.23";
+constexpr const char* VERSION = "1.12.25";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -291,10 +291,15 @@ struct Robbing {
     u32 site;
     double from, next = 0;
     std::optional<Teller> teller = std::nullopt;
+    struct Told { Handle who; double next = 0, since = 0; int orders = 0, left = -1; };
+    std::map<int, Told> tellers = {}; // who was told to empty which till
+    double next_tellers = 0;
+    int till_turn = 0;
+    bool held_up = false; // a gun was pointed at them once, that is enough
     std::optional<Handle> collecting = std::nullopt; // money that lies around
     double collect_from = 0, till_done = NEVER;
     int collects = 0; // 0 the game's own task, 1 on foot
-    double grab_from = NEVER, walk_money = 0, in_reach = NEVER, asked_bag = 0; // in_reach: of the money, since
+    double grab_from = NEVER, walk_money = 0, in_reach = NEVER, asked_bag = 0, walled = NEVER; // in_reach: of the money, since
     int bag_asks = 0;
     bool grab_plays = false;
     int money_taken = 0, bundles = 0;
@@ -412,10 +417,11 @@ struct Securing {
     bool own = false; // the game's own animation, with its tools
     double done_at = NEVER, left_at = NEVER; // you finished the prompt for the lock; it went away without that
     int again = 0; // times it was brought back
-    enum { DRAW, AIM, FIRE, FIGHT };
-    int shooting = DRAW; // at a guard: how far they are
-    double shoot_from = 0, shot_at = NEVER;
-    bool drawn = false;
+    enum { WARN, FIRE, FIGHT };
+    int shooting = WARN; // at a guard: how far they are
+    double shoot_from = 0, shot_at = NEVER, aim_from = NEVER, sign_from = 0, sign_till = 0;
+    bool drawn = false, pressed_on = false; // the gun put in their hands; told a second time to fire
+    bool single = false, other_side = false; // one door is all: your order to unlock it; tried from its other side as well
     struct Sent { Handle who; double at = -100; int times = 0; };
     std::map<u64, Sent> sent; // people sent out of the way
     std::array<float, 4> start{}; // where your partner was at the order
@@ -425,7 +431,6 @@ struct Securing {
     size_t dictionary = 0; // of those the clip can be in
     double clip_from = NEVER, next_away = 0;
     std::optional<Handle> guard, hunted;
-    bool joined = false; // you shot a guard, so they do now
     double breather = 0, next_look = 0, next_people = 0;
     std::map<u64, double> through; // people they can walk through
     bool hunt = false; // no panel or recorder: the guard himself
@@ -461,7 +466,7 @@ struct State {
     bool menu_moved = false; // the partner's menu floats in front of you, in first person
     std::string route_words; // of the store you are at, for the menu
     double next_route_words = 0;
-    std::array<std::string, 8> pads, keys; // the button and key for each order, see Act
+    std::array<std::string, 9> pads, keys; // the button and key for each order, see Act
     int asking = -1; // the order the menu waits for a key for
     double asking_from = 0, asked_at = -10, note_until = 0;
     std::string asking_note; // instead of the button, for a moment: why it wasn't taken
@@ -480,6 +485,8 @@ struct State {
     double next_watch = 0; // of your partner's bags
     struct RushHint { bool on; };
     std::map<u32, int> best_way; // by clip: how that animation could be seen
+    struct Glow { int side; double x, y, size, strength; }; // side: 0 on the guard, 1 the left edge, 2 the right, 3 the bottom; the size of a band in parts of the screen
+    std::optional<Glow> glow; // where the guard is they are about to shoot
     std::optional<RushHint> rush_hint; // while you aim at your partner with empty hands
     bool rush_down = true;
     struct Side { u64 at; std::array<float, 2> was, is; std::pair<int, int> of; };
@@ -585,7 +592,7 @@ struct State {
     // rob the place
     bool menu_opened = false, r2_down = true;
     // the security of a store
-    bool secure_down = true;
+    bool secure_down = true, unlock_down = true;
     std::optional<Securing> securing;
     // what it is doing, on the screen
     struct Note { double at; std::string text; };
@@ -853,7 +860,7 @@ static void choose(u32 character, int slot, u32 weapon)
 // Triangle on a PlayStation pad, Y on an Xbox pad, F on the keyboard (VODKA's key for that button).
 // Every one of them can be changed in the menu. Without a key of its own an order listens to the controller alone; the launchers
 // make controller buttons of the keyboard and mouse, so there it is the key you have for that button.
-enum Act { PREFER, EQUIP, VIEW, CRIMS, SEAT, ROB, SECURE, RUSH, ACTS };
+enum Act { PREFER, EQUIP, VIEW, CRIMS, SEAT, ROB, SECURE, RUSH, UNLOCK, ACTS };
 static_assert(std::tuple_size_v<decltype(State::pads)> == ACTS);
 struct Bind { const char *id, *name, *pad, *key; std::vector<const char*> pads; };
 static const std::vector<const char*> ALL_PADS = {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE", "LB", "RB", "LT", "RT", "L3", "R3", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"};
@@ -866,6 +873,7 @@ static const Bind BINDS[ACTS] = {
     {"rob", "Rob the place", "TRIANGLE", "", {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE"}},
     {"secure", "Disable the security", "CIRCLE", "", {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE"}},
     {"rush", "Rush", "RT", "", ALL_PADS},
+    {"unlock", "Unlock a door", "SQUARE", "", {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE"}},
 };
 static const char* const PAD[] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"};
 // What the game could do with D-pad left in its wheel. Which one it is isn't in the files, so the log says it.
@@ -975,6 +983,18 @@ static std::string picture_for(Act act)
     return at == PICTURES.end() ? "=" + pad_words(pad, true) : at->second;
 }
 
+// Four buttons for the four orders of the Crims page. This order came last: where you had given its button to another one, it takes the
+// one that is free.
+static void settle_unlock()
+{
+    if (host::get("pad_unlock"))
+        return;
+    for (const char* pad : {"SQUARE", "TRIANGLE", "CIRCLE", "CROSS"})
+        if (S.pads[SEAT] != pad && S.pads[ROB] != pad && S.pads[SECURE] != pad) {
+            S.pads[UNLOCK] = pad;
+            return;
+        }
+}
 static void read_binds()
 {
     for (int i = 0; i < ACTS; i++) {
@@ -984,6 +1004,7 @@ static void read_binds()
         S.pads[i] = known ? is : b.pad;
         S.keys[i] = host::get(std::string("key_") + b.id, is) ? is : b.key; // "" is a choice too
     }
+    settle_unlock();
 }
 
 // When a wheel opens, the game puts long guns that are new on you in its tiles: left before bottom, in the order of the
@@ -1244,6 +1265,26 @@ static void draw_all()
     // took them all, and this row was gone (seen in game). So that view comes last, and in it the trail.
     const struct Last { ~Last() { draw_debug(); } } last;
     draw_wheel();
+    if (S.glow && S.glow->side == 0) { // on the guard: circles over each other
+        for (int i = 0; i < 16; i++) {
+            const double r = S.glow->size * (1 - i * 0.06);
+            ui::shape("circle", S.glow->x * ui::width() - r, S.glow->y * 1080 - r, r * 2, r * 2, {PINK[0], PINK[1], PINK[2], 0.06 * S.glow->strength});
+        }
+    } else if (S.glow) { // the whole side of the screen, full at its edge and gone at the inner end, in strips of whole pixels without gaps
+        constexpr int STRIPS = 56;
+        const bool low = S.glow->side == 3;
+        const double all = low ? 1080 : ui::width(), wide = S.glow->size * all;
+        for (int i = 0; i < STRIPS; i++) {
+            const double from = std::floor(wide * i / STRIPS), to = std::floor(wide * (i + 1) / STRIPS), in = (i + 0.5) / STRIPS;
+            if (to <= from)
+                continue;
+            const Color shade{250, 95, 160, S.glow->strength * std::pow(1 - in, 1.6)};
+            if (low)
+                ui::rect(0, all - to, ui::width(), to - from, shade);
+            else
+                ui::rect(S.glow->side == 1 ? from : all - to, 0, to - from, 1080, shade);
+        }
+    }
     if (S.rush_hint)
     { // over HAND OVER BAG, in line with it: its button is 54 from the edge, at 969 (measured in a picture)
         draw_hint(S.rush_hint->on ? "SLOW DOWN" : "RUSH", ui::width() - 54 + 16, "=" + words_for(RUSH), true, 924 - 9.5);
@@ -2915,7 +2956,7 @@ static void sync_boot(Handle my_ped, std::optional<Handle> partner_ped)
 // The first person FOV: the launcher's, when it has one and you want that, else the number in the menu.
 constexpr int GAME_FOV = 84; // the game's own, across a 16:9 screen
 
-constexpr int MENU_X = 65, MENU_Y = 40; // as the user set it
+constexpr int MENU_X = 65, MENU_Y = 40;
 static int menu_part(const char* id, int normal);
 static int own_fov()
 {
@@ -2957,8 +2998,8 @@ static void show_binds()
 // Shown at the same time, so they can't share a button or key: which other one has it? ACTS for none.
 static int clash(int act, const std::string& is, bool key)
 {
-    for (const auto& [a, b] : {std::pair{SEAT, ROB}, std::pair{SEAT, SECURE}, std::pair{ROB, SECURE}, std::pair{PREFER, EQUIP}})
-        if (act == a || act == b)
+    for (const auto& [a, b] : {std::pair{SEAT, ROB}, std::pair{SEAT, SECURE}, std::pair{ROB, SECURE}, std::pair{PREFER, EQUIP}, std::pair{UNLOCK, SEAT}, std::pair{UNLOCK, ROB}, std::pair{UNLOCK, SECURE}})
+        if (act == a || (act == b && (a != UNLOCK || key || host::get("pad_unlock")))) // that one gives way, unless you chose its button
             if (const int other = act == a ? b : a; (key ? S.keys[other] : S.pads[other]) == is)
                 return other;
     return ACTS;
@@ -2968,6 +3009,7 @@ static void save_bind(int act, const std::string& is, bool key)
 {
     (key ? S.keys : S.pads)[act] = is;
     host::set(std::string(key ? "key_" : "pad_") + BINDS[act].id, is);
+    settle_unlock();
     say(fmt("buttons: %s is %s %s", BINDS[act].name, key ? "key" : "button", is.empty() ? "none" : is.c_str()));
 }
 
@@ -3116,8 +3158,9 @@ static void give_page()
         "To first person and back. With R3 it also goes round the sights while you aim, any other button only switches between third and first person.",
         "In your partner's menu: opens the page with the orders of this mod. On a controller only the triggers and stick clicks work here, the others give the game's own orders in that menu.",
         "On the Crims page of your partner's menu.", "On the Crims page of your partner's menu, in a store.", "On the Crims page of your partner's menu, in a store with an alarm or a camera recorder.",
-        "Look at your partner with L2 while they rob: they hurry, or slow down again."};
-    static const std::vector<int> RIVALS[ACTS] = {{EQUIP}, {PREFER}, {}, {}, {ROB, SECURE}, {SEAT, SECURE}, {SEAT, ROB}, {}};
+        "Look at your partner with L2 while they rob: they hurry, or slow down again.",
+        "On the Crims page of your partner's menu, near a locked door of a store. They unlock the one you look at, and nothing else."};
+    static const std::vector<int> RIVALS[ACTS] = {{EQUIP}, {PREFER}, {}, {}, {ROB, SECURE}, {SEAT, SECURE}, {SEAT, ROB}, {}, {SEAT, ROB, SECURE}};
     for (int i = 0; i < ACTS; i++) {
         page::Row row{BUTTON, BINDS[i].id, BINDS[i].name, std::string(WHAT[i]) + " Choose this row, then press the button, key or mouse button you want."};
         row.pad = S.pads[i], row.key = S.keys[i], row.normal_pad = BINDS[i].pad, row.normal_key = BINDS[i].key;
@@ -3192,7 +3235,7 @@ static void make_menu()
     for (int i = 0; i < ACTS; i++)
         host::menu_action((std::string("bind_") + BINDS[i].id).c_str(), bind_row(i).c_str(), i == CRIMS
             ? "Choose this row, then press the button, key or mouse button you want. On a controller: L2, R2, L3 or R3, the others give the game's own orders in that menu. Escape: leave it. Backspace: as it was at first."
-            : i == SEAT || i == ROB || i == SECURE ? "On the Crims page of your partner's menu. Choose this row, then press the button, key or mouse button you want. On a controller: Triangle, Circle, Cross or Square. Escape: leave it. Backspace: as it was at first."
+            : i == SEAT || i == ROB || i == SECURE || i == UNLOCK ? "On the Crims page of your partner's menu. Choose this row, then press the button, key or mouse button you want. On a controller: Triangle, Circle, Cross or Square. Escape: leave it. Backspace: as it was at first."
             : i == VIEW ? "Choose this row, then press the button, key or mouse button you want. With R3 it also goes round the sights while you aim, any other only switches between third and first person. Escape: leave it. Backspace: as it was at first."
             : "Choose this row, then press the button, key or mouse button you want. Escape: leave it. Backspace: as it was at first.");
     host::menu_action("binds_reset", "Back to the normal buttons", "All buttons and keys as they were when you installed the mod.");
@@ -4585,9 +4628,11 @@ static void let_go()
 
 static void stop_asking();
 static void end_teller(Handle partner);
+static void let_tellers_go();
 static void end_robbing(const std::string& why, bool stop)
 {
     end_teller(partner_now());
+    let_tellers_go();
     say(fmt("rob: over after %.0f seconds, %d emptied, %d skipped: %s", S.clock - S.robbing->from, S.robbing->emptied, static_cast<int>(S.robbing->skipped.size()), why.c_str()));
     const Handle partner = partner_now();
     if (stop && alive(partner) && robs_now(partner))
@@ -5282,6 +5327,10 @@ static void mind_the_speed(Handle partner)
 }
 
 static bool hold_teller(Handle my_ped, Handle partner);
+static void tell_tellers(Handle my_ped, Handle partner);
+static bool being_emptied(u32 site);
+static bool is_guard(Handle someone);
+static bool is_police(Handle someone);
 static bool collect_loose(Handle partner);
 static void follow_robbing(Handle my_ped, Handle partner)
 {
@@ -5349,6 +5398,7 @@ static void follow_robbing(Handle my_ped, Handle partner)
     pay_in(theirs);
     if (pass_bag(my_ped, partner, theirs) || !S.robbing)
         return;
+    tell_tellers(my_ped, partner);
     if (hold_teller(my_ped, partner))
         return;
     if (r.now) {
@@ -5589,6 +5639,15 @@ static void follow_robbing(Handle my_ped, Handle partner)
     }
     if (r.now && r.now->first == TILL) // the game's task would have them grab whoever is there
         if (const auto who = at_the_till(my_ped, partner, r.site, *r.now)) {
+            if (r.tellers.count(r.now->second) == 0) { // a guard on their feet, or the police
+                say(fmt("rob: %s: a guard stands at it, left alone", thing_name(*r.now).c_str()));
+                r.skipped.insert(*r.now), r.now.reset();
+                return;
+            }
+            if (r.held_up) { // they are at it: what comes out is taken as it comes
+                r.doing = "waiting for the next money from the tills", r.now.reset();
+                return;
+            }
             r.teller = Teller{r.now->second, *who, S.clock};
             r.now.reset();
             return;

@@ -41,9 +41,10 @@ Make your pull request against the `dev` branch. `main` is the last full release
 
 ## Open
 
-- **Locks.** The screwdriver was seen in game. Not seen yet: that the lock waits for the prompt, however long you take (`pick` in `src/security.hpp`).
-- **Guards.** Until 1.12.22 your partner only aimed, as the order to shoot had no firing pattern. It has one now, and a normal fight as the second try (`wound` in `src/security.hpp`). Not seen in game yet.
-- **Money of the tellers.** Two or three bundles a grab, a second after they get there (`src/tills.hpp`). Not seen in game yet.
+- **Doors.** Which tool a door takes is read from the game (`tool_for` in `src/security.hpp`). The new rules haven't been seen in game yet. The log line starts with `secure: the lock takes`.
+- **Guards.** Your partner fires themselves, but in 1.12.24 the shot came 1.3 seconds after the order. They are told half a second early now (`wound` in `src/security.hpp`). Not seen in game yet.
+- **Tellers.** All of them are told to empty their tills at once (`tell_tellers` in `src/tills.hpp`). Not seen in game yet.
+- **Glass at a counter.** Money is only taken with a clear line to it (`in_the_open` in `src/tills.hpp`). Glass could get in the way of that in some banks.
 - **People in the way.** Whoever stands at an alarm or a recorder is sent out of the room (`send_away` in `src/security.hpp`). Not seen in game yet.
 - **Cars.** The game has a slim jim and a key cloner. How it chooses between them isn't known. The debug view shows the lock of the car next to you.
 - **Buttons.** D-pad up and L3 only work through the launcher. The game's own names for them aren't known.

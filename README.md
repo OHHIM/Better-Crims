@@ -29,7 +29,7 @@ This is the `dev` branch. It has things that are still being tested. To help, re
 |---|---|---|
 | [Rob the place](#rob-the-place) | Your partner empties the display cases or the tills of the store you are in and hands you each full bag. | Tell your partner to rob the place |
 | [Rush](#rush) | They hurry while they rob, but lose some of the loot. | The same switch |
-| [Disable security](#disable-security) | Your partner switches off the alarm of a store, takes the tape of its cameras, or takes out the guards with you. Still being tested. | Tell your partner to disable the security |
+| [Disable security](#disable-security) | Your partner switches off the alarm of a store, takes the tape of its cameras, unlocks a door, or takes out the guards. Still being tested. | Tell your partner to disable the security |
 | [Passenger seat](#passenger-seat) | Send your partner to the passenger seat, and call them out again. | Send partner to the passenger seat |
 | [Preferred guns](#guns) | One long gun for each slot, for each character. When you take yours out of the trunk, your partner takes theirs. | Take long guns from the trunk |
 | [Quick equip](#guns) | One press in the trunk wheel takes out both of your preferred guns. | Take long guns from the trunk |
@@ -48,6 +48,7 @@ Hold D-pad right to open your partner's menu and press R2 (RT on Xbox) for Crims
 |---|---|---|
 | Rob The Place | Triangle | Y |
 | Disable Security | Circle | B |
+| Unlock The Door | Square | X |
 | Passenger Seat | Cross | A |
 
 An order is only on the page when your partner can do it there. The clips below are from an older version, which had the orders in the first menu.
@@ -60,7 +61,7 @@ In a store, open the [Crims page](#the-crims-page) and press Triangle (Y on Xbox
 
 - They go from case to case, smash the glass and empty each one into their stash bag, until nothing is left.
 - In a store without display cases they empty the tills. In a jewellery store they leave the till alone.
-- In a bank they hold the tellers at gunpoint and put the money the tellers lay down in their bag. They hurt nobody for it.
+- In a bank they tell all tellers to empty their tills, and put the money in their bag as it comes. They hurt nobody for it.
 - They plan their way through the store, and climb over a counter when that is shorter than walking around it.
 - When their bag is full, they hand it to you and go on. If you have no room, they keep it in their hand and fill another.
 - You can keep your gun out while they work.
@@ -90,8 +91,9 @@ In a store with an alarm, a camera recorder or guards, open the [Crims page](#th
 - They go to the alarm panel and switch it off, and take the tape out of the camera recorder.
 - They have no gun in their hands while they do it.
 - If a guard is near it, they shoot the guard in the leg and go on. The guard lives.
-- In a store without an alarm and a recorder, like most banks, the order is Take Out The Guards. Your partner waits until you have shot a guard, then helps you with the rest, one at a time.
-- At a locked door they use a snap gun or a screwdriver. With the snap gun you finish the prompt on your screen.
+- In a store without an alarm and a recorder, like most banks, the order is Take Out The Guards. Your partner shoots the nearest guard about a second and a half after a warning, then goes on to the next. The side of the screen that guard is on turns pink, and the pink gets smaller until the shot. Guards who give up are left alone.
+- At a locked door they use a snap gun, or a screwdriver at one that rolls up. You finish the prompt on your screen. They can't open doors that need explosives.
+- To open one door and nothing else, look at it and press Square (X on Xbox) on the Crims page.
 - To stop them, press the button on the Crims page again.
 
 This is still being tested, see [Good to know](#good-to-know).
@@ -164,6 +166,7 @@ You can change the button and the key for everything the mod does. Choose the ro
 | Crims page | R2 | RT | Not set |
 | Rob the place | Triangle | Y | Not set |
 | Disable security | Circle | B | Not set |
+| Unlock a door | Square | X | Not set |
 | Passenger seat | Cross | A | Not set |
 | Rush | R2 | RT | Not set |
 

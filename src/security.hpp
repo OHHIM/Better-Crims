@@ -6,16 +6,19 @@
 // player can finish the game with the snap gun, so your partner stays at it until this ends it.
 // Included by better_crims.cpp: it uses what is there for the robbery.
 
-constexpr double GUARD_IN_STORE = 40, GUARD_SHOT = 14, GUARD_BREAK = 4; // metres: from you, and from how far your partner shoots
+constexpr double GUARD_IN_STORE = 40, GUARD_SHOT = 14, GUARD_BREAK = 0.5; // metres: from you, and from how far your partner shoots; seconds
+constexpr double FIRES_AFTER = 0.5; // seconds from the order to fire to the shot, when all goes well
+constexpr double WARN_FIRST = 1.5, WARN_NEXT = 0.9; // seconds from the sign to the shot: the first guard, and once it is loud anyway
 constexpr int SAFE_DOOR = 5, PANEL = 7, RECORDER = 3, CAMERA = 0; // kinds of fixture
 constexpr u32 DOOR_UNLOCK = 0x9C51E8D3, PANEL_OFF = 0xDB47C986, TAPE_OUT = 0x1D86007E; // doorunlock, turnoffalarmpanel, removetape
 constexpr u32 SNAP_GUN = 0xC8A25754, SCREWDRIVER = 0x264B3697; // both in the game's group of things to do at a door
-// Which tool a door takes. The game keeps a record of each door (0x686700, by its id), with what it is like at +0x34: 1 locked, 0x40 can be
-// broken in, 0x400 barred, 0x1000 its lock takes a screwdriver, 0x200000 broken (0x36E5020). And a list of the doors around, with a bit
-// for each thing you can do there at +0x71 (0xD20EF0): 2 the snap gun, 3 the screwdriver or bare hands.
-constexpr u64 DOOR_RECORD = 0x686700, DOORS_AROUND = 0xA951B7C;
-constexpr u32 TAKES_SCREWDRIVER = 0x1000, DOOR_BROKEN = 0x200000;
-constexpr int BIT_SNAP = 2, BIT_SCREW = 3;
+// Which tool a door takes, by the game's own rules (0xE7C7D0, asked for each of seven things you can do at a door). They go by the record of
+// the door (0x686700, by its id), at +0x34: 1 locked, 0x100 can be blown open, 0x400 barred, 0x1000 has a lock that can be picked,
+// 0x200000 broken; and by the sort of door (+0x50 of its component, byte +0xD). A lock to pick: with the snap gun at an ordinary door (sorts
+// 1 and 9, 0xE7CFC0), with the screwdriver at one that rolls up (17 and 18, 0xE7CC00). To be blown open, without such a lock (0xE7D1B0):
+// only with explosives, so not for your partner.
+constexpr u64 DOOR_RECORD = 0x686700, DOORS_AROUND = 0xA951B7C, THING_OF = 0x7BA630, DOOR_PARTS = 0x4FBBE70;
+constexpr u32 CAN_BE_PICKED = 0x1000, CAN_BE_BLOWN = 0x100, DOOR_BROKEN = 0x200000;
 constexpr u64 PANEL_KIND = 0x637C050, RECORDER_KIND = 0x637E340; // what such a fixture starts with
 constexpr double PICKING = 5, HASTY = 3, SECURE_NEAR = 0.9, GUARD_NEAR = 9, GUARD_FROM_THING = 8; // seconds; metres
 constexpr u32 UNARMED = 0x5595784F;
@@ -105,6 +108,7 @@ static std::vector<Handle> props_near(const Spot3& at, double metres)
 
 static void pick_thing(Securing& s, const Spot3& here);
 static void let_them_back(Securing& s);
+static bool on_screen(const float* at, float& x, float& y);
 static bool is_locked(u64 door) { return call("OBJECT::_IS_LOCKED_DOOR", "u64->b", {door}).yes(); }
 
 static u32 door_flags(u64 door) // 0: can't be read
@@ -139,13 +143,34 @@ static int door_offers(const Spot3& at)
     }
     return all;
 }
-static const char* tool_name(int tool) { return tool == 2 ? "screwdriver" : "snap gun"; }
-static int tool_for(const Securing::Door& d, bool tell) // 1 the snap gun, 2 the screwdriver
+static int door_sort(Handle prop) // -1: can't be read
+{
+    if (image_base() == 0 || !exists(prop) || !host::starts(S.image + THING_OF, "564883ec20e8") || !host::starts(S.image + DOOR_PARTS, "89c82500003e003d0000080075"))
+        return -1;
+    struct Lock {
+        Lock() { host::run(S.image + ENTER_LOCK, S.image + LOCK); }
+        ~Lock() { host::run(S.image + LEAVE_LOCK, S.image + LOCK); }
+    } lock;
+    alignas(16) Handle one = prop;
+    u32 id = 0;
+    u64 about = 0;
+    u8 sort = 0;
+    const u64 thing = host::run(S.image + THING_OF, reinterpret_cast<uintptr_t>(&one));
+    if (thing == 0 || !peek(thing + 0x9C, &id, 4))
+        return -1;
+    const u64 parts = host::run(S.image + DOOR_PARTS, id);
+    return parts != 0 && peek(parts + 0x50, &about, 8) && about != 0 && peek(about + 0xD, &sort, 1) ? sort : -1;
+}
+enum Tool { NO_TOOL, SNAPS, SCREWS };
+static const char* tool_name(int tool) { return tool == SCREWS ? "screwdriver" : tool == SNAPS ? "snap gun" : "explosives"; }
+static int tool_for(const Securing::Door& d, bool tell)
 {
     const u32 flags = door_flags(d.id);
-    const int offers = door_offers(d.lock), tool = (flags & (TAKES_SCREWDRIVER | DOOR_BROKEN)) == TAKES_SCREWDRIVER || (offers >= 0 && (offers >> BIT_SCREW & 1) && !(offers >> BIT_SNAP & 1)) ? 2 : 1;
+    const int sort = door_sort(d.prop);
+    const bool whole = (flags & DOOR_BROKEN) == 0, picks = whole && (flags & CAN_BE_PICKED) != 0;
+    const int tool = picks ? (sort == 17 || sort == 18 ? SCREWS : SNAPS) : whole && (flags & CAN_BE_BLOWN) != 0 ? NO_TOOL : SNAPS; // neither: as it worked before
     if (tell)
-        say(fmt("secure: the lock takes the %s: door flags %08X, the game offers %s", tool_name(tool), flags, offers < 0 ? "nothing known" : fmt("%02X", offers).c_str()));
+        say(fmt("secure: the lock takes %s %s: door flags %08X, sort %d, the game offers %02X", tool == NO_TOOL ? "only" : "the", tool_name(tool), flags, sort, door_offers(d.lock) & 0xFFFF));
     return tool;
 }
 
@@ -187,7 +212,7 @@ static void find_doors(Securing& s, const Spot3& at, const Spot3& here)
         d.middle = world(d.wide * 0.5, 0), d.lock = world(d.wide * 0.9, 0);
         d.sides[0] = world(d.wide * 0.8, 0.75), d.sides[1] = world(d.wide * 0.8, -0.75);
         d.front[0] = world(d.wide * 0.5, 1.1), d.front[1] = world(d.wide * 0.5, -1.1);
-        d.open = open_by(d.id), d.locked = is_locked(d.id), d.failed = s.shut.count(d.id) != 0, d.tool = d.locked ? tool_for(d, false) : 0;
+        d.open = open_by(d.id), d.locked = is_locked(d.id), d.tool = d.locked ? tool_for(d, false) : NO_TOOL, d.failed = s.shut.count(d.id) != 0 || (d.locked && d.tool == NO_TOOL);
         s.doors.push_back(d);
     }
 }
@@ -624,6 +649,8 @@ static bool is_police(Handle someone)
     static const u32 COP = host::joaat("COP");
     return static_cast<u32>(call("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", {someone}).i()) == COP;
 }
+// They gave up, or run: nobody to shoot at. When they take up the fight again, they count again.
+static bool gave_up(Handle someone) { return call("PED::_IS_PED_INTIMIDATED", "h->b", {someone}).yes() || call("PED::IS_PED_FLEEING", "h->b", {someone}).yes() || call("TASK::IS_PED_CUFFED", "h->b", {someone}).yes(); }
 static bool is_down(Handle someone) { return call("PED::IS_PED_INCAPACITATED", "h->b", {someone}).yes() || call("PED::IS_PED_FATALLY_INJURED", "h->b", {someone}).yes(); }
 
 // Whom you have marked: a list the game keeps with the player (0x450D2F0), of numbers every entity has at +0x9C.
@@ -682,7 +709,7 @@ static std::optional<Handle> guard_to_shoot(u32 site, Handle my_ped, Handle part
     std::vector<u32> marks;
     bool asked = false;
     for (const Handle& someone : things_near(my_ped, GUARD_IN_STORE, 1)) {
-        if (someone == my_ped || someone == partner || !alive(someone) || !call("PED::IS_PED_HUMAN", "h->b", {someone}).yes() || !is_guard(someone) || is_down(someone) || !in_store(site, someone) || (S.securing && S.securing->wounded.count(someone.lo ^ someone.hi)))
+        if (someone == my_ped || someone == partner || !alive(someone) || !call("PED::IS_PED_HUMAN", "h->b", {someone}).yes() || !is_guard(someone) || is_down(someone) || gave_up(someone) || !in_store(site, someone) || (S.securing && S.securing->wounded.count(someone.lo ^ someone.hi)))
             continue;
         if (!asked)
             asked = true, marks = marked_ones(my_ped);
@@ -727,7 +754,7 @@ static std::optional<Handle> guard_here(Handle my_ped, Handle partner)
         const u64 who = someone.lo ^ someone.hi;
         if (s.people.insert(who).second)
             say(fmt("secure: someone %.1f m away: group %08X, role %08X, gun out %s, down %s, %.1f m from what they go to, in sight %s", flat(from, at), group, role, tf(armed), tf(down), to_thing, tf(seen)));
-        if (guard && !down && seen && to_thing < GUARD_FROM_THING && !s.wounded.count(who))
+        if (guard && !down && seen && to_thing < GUARD_FROM_THING && !s.wounded.count(who) && !gave_up(someone))
             return someone;
     }
     return std::nullopt;
@@ -745,6 +772,42 @@ static void aim_at(Handle partner, Handle guard, bool shoot)
     call("TASK::TASK_SHOOT_WITH_WEAPON", "h,buf->", {partner, how});
 }
 
+// Where someone is, seen from the camera: how far round to the right, in degrees.
+static double turn_from_camera(const Spot3& at, Spot3* eye_at = nullptr)
+{
+    const Ret eye = call("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3"), turn = call("CAMERA::GET_FINAL_RENDERED_CAM_ROT", "i32->v3", {2});
+    float from[4], angle[4];
+    std::memcpy(from, eye.r, 16), std::memcpy(angle, turn.r, 16);
+    if (eye_at)
+        *eye_at = {from[0], from[1], from[2], 0};
+    const double yaw = angle[2] * 0.017453292519943295, x = double(at[0]) - from[0], y = double(at[1]) - from[1];
+    return std::atan2(x * std::cos(yaw) + y * std::sin(yaw), y * std::cos(yaw) - x * std::sin(yaw)) * 57.29577951308232;
+}
+static std::string side_of_place(const Spot3& at)
+{
+    const double off = turn_from_camera(at);
+    return std::fabs(off) < 35 ? "in front of you" : std::fabs(off) > 135 ? "behind you" : off < 0 ? "on your left" : "on your right";
+}
+static std::string side_of(Handle someone) { return side_of_place(place_of(someone)); }
+// Pink at the side of the screen that guard is on, from top to bottom, or at the bottom when they are behind you. It begins wide and draws in
+// until your partner fires: left is how much of that time there still is, 1 to 0. A guard you can see has it on them.
+static void point_out(Handle guard, double left)
+{
+    if (!exists(guard))
+        return;
+    const Spot3 at = place_of(guard);
+    const double strength = 0.92;
+    float x = 0, y = 0;
+    if (on_screen(at.data(), x, y)) {
+        const double way = std::max(flat(at, place_of(player_ped())), 2.0);
+        S.glow = State::Glow{0, x, y, std::clamp(500 / way, 60.0, 160.0) * (1 + 1.6 * left), strength};
+        return;
+    }
+    const double off = turn_from_camera(at);
+    const int side = std::fabs(off) > 140 ? 3 : off < 0 ? 1 : 2;
+    S.glow = State::Glow{side, 0, 0, (side == 3 ? 0.08 : 0.05) + 0.33 * left, strength};
+}
+
 static void face_guard(Handle partner, Handle guard)
 {
     Securing& s = *S.securing;
@@ -759,10 +822,25 @@ static void face_guard(Handle partner, Handle guard)
     call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {guard, true});
     allow_guns(partner, true), s.calm = false; // until it is over
     call("PED::_CLEAR_PED_COMBAT_STANCE", "h->", {partner});
-    secure_step(Securing::GUARD, "a guard: taking out the " + name_of(gun));
-    s.shooting = Securing::DRAW, s.shoot_from = S.clock, s.drawn = false, s.shot_at = NEVER;
+    secure_step(Securing::GUARD, "about to shoot a guard, " + side_of(guard));
+    s.shooting = Securing::WARN, s.shoot_from = S.clock, s.drawn = s.pressed_on = false, s.shot_at = s.aim_from = NEVER;
+    if (s.wounded.empty())
+        show(fmt("%s is about to shoot the guard %s", player_is() == JASON ? "Lucia" : "Jason", side_of(guard).c_str()));
+    turn_to(partner, place_of(guard));
     if (!call("WEAPON::IS_PED_ARMED", "h,i32->b", {partner, 4}).yes()) // off their back, with the animation for it
         call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, gun, false, 0, false, false, 4});
+}
+
+// The guard is as before, and not shot at.
+static void let_off(Handle partner, Handle guard, bool for_good, const std::string& why)
+{
+    Securing& s = *S.securing;
+    call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+    call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {guard, false});
+    if (for_good)
+        s.wounded.insert(guard.lo ^ guard.hi), s.unreached++;
+    s.guard.reset();
+    secure_step(Securing::PLAN, why);
 }
 
 static void wound(Handle partner)
@@ -773,49 +851,55 @@ static void wound(Handle partner)
         s.guard.reset();
         return secure_step(Securing::PLAN, "the guard is gone, on with it");
     }
+    if (s.shot_at == NEVER && gave_up(guard)) {
+        say("secure: that guard gave up, no shot");
+        return let_off(partner, guard, false, "that guard gave up");
+    }
     const double since = S.clock - s.shoot_from;
     const bool armed = call("WEAPON::IS_PED_ARMED", "h,i32->b", {partner, 4}).yes();
-    const auto on = [&](int next, const char* what) { s.shooting = next, s.shoot_from = S.clock, s.doing = what, say(std::string("secure: ") + what); };
-    if (s.shooting == Securing::DRAW) {
-        if (armed && since > 0.2) {
-            on(Securing::AIM, "gun out, aiming at the guard");
-            return aim_at(partner, guard, false);
-        }
-        if (!s.drawn && since > 1.5) { // it didn't come: straight into their hands
+    if (s.shooting == Securing::WARN)
+        s.sign_from = s.shoot_from, s.sign_till = s.shoot_from + (s.wounded.empty() ? WARN_FIRST : WARN_NEXT);
+    point_out(guard, std::clamp((s.sign_till - S.clock) / std::max(s.sign_till - s.sign_from, 0.1), 0.0, 1.0));
+    if (s.shooting == Securing::WARN) { // the sign for you, and meanwhile the gun comes out and they aim
+        const double wait = s.wounded.empty() ? WARN_FIRST : WARN_NEXT;
+        s.doing = fmt("about to shoot a guard %s, in %.1f seconds", side_of(guard).c_str(), std::max(0.0, wait - since));
+        if (!armed && !s.drawn && since > std::min(1.0, wait)) { // it takes too long: straight into their hands
             s.drawn = true, say("secure: the gun doesn't come out, put in their hands");
             call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, s.gun, true, 0, false, false, 4});
         }
-        if (since < 3.5)
+        if (armed && s.aim_from == NEVER) {
+            s.aim_from = S.clock, say(fmt("secure: gun out after %.1f seconds, aiming", since));
+            call("PED::REGISTER_TARGET", "h,h,b->", {partner, guard, true});
+            aim_at(partner, guard, false);
+        }
+        if (since < wait - FIRES_AFTER || (s.aim_from == NEVER ? since < 3 : S.clock - s.aim_from < 0.3))
             return;
+        if (s.aim_from == NEVER)
+            return say("secure: no gun in their hands"), let_off(partner, guard, true, "that guard is left alone");
+        s.shooting = Securing::FIRE, s.shoot_from = S.clock, s.doing = "shooting at the guard";
+        say(fmt("secure: told to fire, aiming already: %s", tf(call("PED::_IS_PED_AIMING", "h->b", {partner}).yes())));
+        aim_at(partner, guard, true);
+        return;
     }
-    if (s.shooting == Securing::AIM) {
-        if (since < 0.7)
-            return;
-        on(Securing::FIRE, "shooting at the guard");
-        call("PED::REGISTER_TARGET", "h,h,b->", {partner, guard, true});
-        return aim_at(partner, guard, true);
-    }
-    if (s.shooting != Securing::DRAW) {
-        if (s.shot_at == NEVER && call("PED::IS_PED_SHOOTING", "h->b", {partner}).yes())
-            s.shot_at = S.clock, say(fmt("secure: a shot of their own after %.1f seconds%s", since, s.shooting == Securing::FIGHT ? ", in a fight" : ""));
-        if (s.shot_at == NEVER && since < (s.shooting == Securing::FIGHT ? 6 : 4))
-            return;
-        if (s.shot_at == NEVER && s.shooting == Securing::FIRE) { // the way anyone in the game fights: they can't be killed by it
-            on(Securing::FIGHT, "no shot came, taking on the guard as in a fight");
+    // The first shot is the one: seen as it goes off, or by the time since then.
+    if (s.shot_at == NEVER && (call("PED::IS_PED_SHOOTING", "h->b", {partner}).yes() || (since > 0.05 && call("PED::TIME_SINCE_PED_LAST_SHOT", "h->f32", {partner}).f() < since)))
+        s.shot_at = S.clock, say(fmt("secure: a shot of their own after %.2f seconds%s", since, s.shooting == Securing::FIGHT ? ", in a fight" : s.pressed_on ? ", told twice" : ""));
+    if (s.shot_at == NEVER) {
+        if (s.shooting == Securing::FIRE && !s.pressed_on && since > 0.7 && call("PED::_IS_PED_AIMING", "h->b", {partner}).yes()) // as the scripts press someone who aims already (f_1b290)
+            s.pressed_on = true, call("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", {partner, guard, 1500, 0u, false});
+        if (s.shooting == Securing::FIRE && since > 1.6) { // the way anyone in the game fights: they can't be killed by it
+            s.shooting = Securing::FIGHT, s.shoot_from = S.clock, s.doing = "taking on the guard";
+            say("secure: no shot came, taking on the guard as in a fight");
             call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
             call("TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", {partner, guard, 0u, 0, -1, 0});
-            return;
+        } else if (s.shooting == Securing::FIGHT && since > 5) { // nobody falls down without a shot
+            say(fmt("secure: no shot (gun out: %s), that guard is left alone", tf(armed)));
+            let_off(partner, guard, true, "that guard is left alone");
         }
-        if (s.shot_at != NEVER && S.clock - s.shot_at < 0.25)
-            return;
+        return;
     }
-    if (s.shot_at == NEVER) { // nobody falls down without a shot
-        say(fmt("secure: no shot (gun out: %s), that guard is left alone", tf(armed)));
-        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
-        call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {guard, false});
-        s.wounded.insert(guard.lo ^ guard.hi), s.unreached++, s.guard.reset();
-        return secure_step(Securing::PLAN, "that guard is left alone");
-    }
+    if (S.clock - s.shot_at < 0.08)
+        return;
     call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
     call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {guard, false});
     call("PED::SET_PED_DIES_WHEN_INJURED", "h,b->", {guard, false});
@@ -1094,6 +1178,83 @@ static void walk_through(Handle partner)
     secure_step(Securing::PLAN, past ? "through the door, going on" : "not through the door, once more");
 }
 
+// Your order to unlock one door: they go to it from your side, else from its other one, unlock it, and that is all. It stays shut, nobody is
+// shot at and no alarm is touched.
+static void to_the_door(Handle partner)
+{
+    Securing& s = *S.securing;
+    const auto& d = s.doors[0];
+    s.door = 0;
+    Spot3 to = d.sides[s.side];
+    const auto floor = floor_under(partner, to[0], to[1], d.middle[2] + 0.8F, 3);
+    to[2] = floor ? *floor : d.middle[2] - 1;
+    secure_step(Securing::TO_DOOR, "going to the door you want open");
+    s.route.clear(), s.route_asked = false;
+    go_there(partner, to);
+}
+static void door_again(Handle partner)
+{
+    Securing& s = *S.securing;
+    if (!is_locked(s.doors[0].id)) {
+        show("The door is unlocked");
+        return end_securing("the door is unlocked");
+    }
+    if (s.other_side) {
+        show(std::string(player_is() == JASON ? "Lucia" : "Jason") + " can't get to that door");
+        return end_securing("they can't get to that door, or it stays locked");
+    }
+    s.other_side = true, s.side = 1 - s.side, s.bad_sides.clear();
+    say("secure: from the other side of the door, then");
+    to_the_door(partner);
+}
+
+// The locked door you mean: the one nearest to the middle of your view, or else the nearest one.
+static std::optional<Securing::Door> door_you_mean(u32 site, Handle my_ped)
+{
+    constexpr double AS_FAR = 15, IN_VIEW = 25; // metres, degrees
+    Securing look;
+    look.site = site;
+    const Spot3 me = place_of(my_ped);
+    find_doors(look, me, me);
+    std::optional<Securing::Door> best;
+    double least = 0;
+    for (const auto& d : look.doors) {
+        const double way = flat(d.middle, me), off = std::fabs(turn_from_camera(d.middle));
+        if (!d.locked || way > AS_FAR || std::fabs(double(d.middle[2]) - me[2]) > 3)
+            continue;
+        const double rank = off < IN_VIEW ? off : 1000 + way;
+        if (!best || rank < least)
+            best = d, least = rank;
+    }
+    return best;
+}
+static void order_unlock(Handle my_ped, Handle partner)
+{
+    const bool stop = S.securing && S.securing->single;
+    if (S.securing)
+        end_securing(stop ? "you told them to stop" : "a door first");
+    if (stop)
+        return;
+    const u32 site = store_here(my_ped);
+    const auto door = site ? door_you_mean(site, my_ped) : std::nullopt;
+    if (!door)
+        return show("No locked door near you");
+    if (door->tool == NO_TOOL) {
+        tool_for(*door, true);
+        return show("That door only opens with explosives");
+    }
+    if (S.robbing)
+        end_robbing("a door first");
+    S.securing.emplace();
+    Securing& s = *S.securing;
+    s.site = site, s.from = s.since = S.clock, s.single = true, s.doors = {*door}, s.at = door->middle;
+    s.side = flat(door->sides[0], place_of(my_ped)) < flat(door->sides[1], place_of(my_ped)) ? 0 : 1;
+    say(fmt("secure: one door ordered, site %08X, %.1f m from you, %s", site, flat(door->middle, place_of(my_ped)), side_of_place(door->middle).c_str()));
+    if (!speaks(my_ped) && !speaks(partner))
+        speak(my_ped, partner, WATCHING, false);
+    to_the_door(partner);
+}
+
 // The door as a thing, now: the one from before can be gone, as the game makes doors anew (seen in game).
 static Handle door_prop(const Securing::Door& d)
 {
@@ -1128,10 +1289,12 @@ static void pick(Handle partner)
         say(d.locked ? "secure: that door stays locked" : "secure: the door is unlocked");
         if (d.locked)
             return secure_step(Securing::PLAN, "that door stays locked, another way");
+        if (s.single)
+            return door_again(partner);
         return go_through(partner);
     }
     const double picking = s.rush ? HASTY : PICKING;
-    const bool screws = d.tool == 2;
+    const bool screws = d.tool == SCREWS;
     const bool moves = move_hands(partner, door_prop(d), screws ? SCREWDRIVER : SNAP_GUN, screws ? AT_SCREWS : AT_LOCK);
     if (moves && s.own && s.done_at == NEVER) { // the prompt for it is on your screen: the lock opens when you have finished it, and never before
         const bool open = !is_locked(d.id);
@@ -1205,18 +1368,20 @@ static void hunt_guard(Handle my_ped, Handle partner)
         show("Your partner has no gun");
         return end_securing("no gun");
     }
-    if (!s.hunted || !alive(*s.hunted) || is_down(*s.hunted)) { // one after the other, until none is left on their feet
+    if (!s.hunted || !alive(*s.hunted) || is_down(*s.hunted) || gave_up(*s.hunted)) { // one after the other, until none is left on their feet
         s.hunted = guard_to_shoot(s.site, my_ped, partner);
         s.hunt_from = S.clock;
         if (!s.hunted) {
-            const int down = static_cast<int>(s.wounded.size()) - s.unreached;
+            int down = static_cast<int>(s.wounded.size()) - s.unreached, quit = 0;
+            for (const Handle& someone : things_near(my_ped, GUARD_IN_STORE, 1))
+                quit += someone != my_ped && someone != partner && alive(someone) && is_guard(someone) && !is_down(someone) && in_store(s.site, someone) && gave_up(someone) ? 1 : 0;
             call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, UNARMED, true, 0, false, false, 0});
-            show(down == 0 ? "No guard left here" : down == 1 ? "The guard is down" : fmt("All %d guards are down", down));
-            return end_securing(down == 0 ? "no guard left" : fmt("%d guards down, none left", down));
+            show((down == 0 ? std::string("No guard to take out here") : down == 1 ? std::string("One guard is down") : fmt("%d guards are down", down)) + (quit == 0 ? "" : quit == 1 ? ", one gave up" : fmt(", %d gave up", quit)));
+            return end_securing(fmt("%d guards down, %d gave up, none left", down, quit));
         }
     }
-    if (S.clock < s.breather) { // the next one is yours if you are quick
-        s.doing = fmt("%d down, a moment for you", static_cast<int>(s.wounded.size())), s.hunt_from = S.clock;
+    if (S.clock < s.breather) {
+        s.doing = fmt("%d down, on to the next", static_cast<int>(s.wounded.size())), s.hunt_from = S.clock;
         return;
     }
     const Handle guard = *s.hunted;
@@ -1237,16 +1402,6 @@ static void hunt_guard(Handle my_ped, Handle partner)
     }
     if (S.clock >= s.next_walk)
         s.next_walk = S.clock + 1.5, follow_route(partner, before);
-}
-
-// Did you take on a guard of this store: hit, down or dead, and not by your partner?
-static bool you_shot_one(u32 site, Handle my_ped)
-{
-    for (const Handle& someone : things_near(my_ped, GUARD_IN_STORE, 1))
-        if (someone != my_ped && someone != partner_now() && is_guard(someone) && !S.put_down.count(someone.lo ^ someone.hi) && in_store(site, someone) &&
-            (!alive(someone) || is_down(someone) || call("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", "h,h,b,b->b", {someone, my_ped, true, true}).yes()))
-            return true;
-    return false;
 }
 
 // Those who work there stand in the way, at the recorder above all, and bumping into someone breaks off what your partner is doing. So
@@ -1325,25 +1480,11 @@ static void follow_securing(Handle my_ped, Handle partner)
         return end_securing("you walked away");
     if (S.clock - s.from > 600) // the locks wait for you
         return end_securing("it takes too long");
-    if (!s.hunt || s.joined)
-        clear_the_way(my_ped, partner);
+    clear_the_way(my_ped, partner);
     if (s.rush)
         call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", {partner, 1.25});
     if (s.step == Securing::GUARD)
         return wound(partner);
-    if (s.hunt && !s.joined) { // you begin: until then they stay with you as always
-        s.doing = "waiting for you to shoot a guard";
-        if (S.clock < s.next_look)
-            return;
-        s.next_look = S.clock + 0.25;
-        if (!you_shot_one(s.site, my_ped)) {
-            if (!guard_to_shoot(s.site, my_ped, partner))
-                return end_securing("no guard left");
-            return;
-        }
-        s.joined = true, s.hunted.reset();
-        say("secure: you shot a guard, they join in");
-    }
     if (s.hunt) {
         if (s.gun == 0) { // which gun they have: it isn't put away first
             const u32 gun = static_cast<u32>(call("WEAPON::GET_BEST_PED_WEAPON", "h,b,b->u32", {partner, false, true}).i());
@@ -1354,7 +1495,9 @@ static void follow_securing(Handle my_ped, Handle partner)
         return hunt_guard(my_ped, partner);
     }
     hands_off(partner);
-    if (S.clock >= s.next_guard) {
+    if (s.single && s.step == Securing::PLAN)
+        return door_again(partner);
+    if (!s.single && S.clock >= s.next_guard) {
         s.next_guard = S.clock + 0.4;
         if (const auto guard = guard_here(my_ped, partner))
             return face_guard(partner, *guard);
@@ -1399,12 +1542,19 @@ static void follow_securing(Handle my_ped, Handle partner)
             return give_up("they can't get to any place next to it");
         }
         s.from_outside = false;
-        if (door && !s.doors[s.door].locked)
+        if (door && !s.doors[s.door].locked) {
+            if (s.single)
+                return door_again(partner);
             return go_through(partner);
+        }
         call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
         if (door) {
             Securing::Door& d = s.doors[s.door];
             d.tool = tool_for(d, true);
+            if (d.tool == NO_TOOL) { // that isn't for them
+                d.failed = true, s.shut.insert(d.id), s.other_side = true;
+                return secure_step(Securing::PLAN, "that door takes explosives, another way");
+            }
             secure_step(Securing::PICK, std::string("at the door, taking the ") + tool_name(d.tool));
             turn_to(partner, s.doors[s.door].lock);
             return;
@@ -1482,8 +1632,12 @@ static void look_at_store_here(u32 site, Handle my_ped, Handle partner)
 
 static void order_secure(Handle my_ped)
 {
-    if (S.securing)
-        return end_securing("you told them to stop");
+    if (S.securing) {
+        const bool single = S.securing->single;
+        end_securing(single ? "the security instead" : "you told them to stop");
+        if (!single)
+            return;
+    }
     const u32 site = store_here(my_ped);
     const std::vector<Thing> left = site ? security_left(site) : std::vector<Thing>{};
     const std::optional<Handle> guard = site && left.empty() ? guard_to_shoot(site, my_ped, partner_now()) : std::nullopt;
@@ -1500,7 +1654,7 @@ static void order_secure(Handle my_ped)
     S.securing->site = site, S.securing->from = S.securing->since = S.clock, S.securing->all = left;
     S.securing->doing = "looking for the way";
     if (guard)
-        S.securing->hunt = true, S.securing->hunted = guard, say("secure: no panel or recorder, so the guard"), show(std::string(player_is() == JASON ? "Lucia" : "Jason") + " joins in when you shoot a guard");
+        S.securing->hunt = true, S.securing->hunted = guard, say("secure: no panel or recorder, so the guards");
     if (!speaks(my_ped) && !speaks(partner_now()))
         speak(my_ped, partner_now(), WATCHING, false);
 }
@@ -1510,8 +1664,11 @@ static void sync_secure()
     S.part = "secure";
     const bool down = is_down(SECURE), pressed = down && !S.secure_down;
     S.secure_down = down;
+    const bool door_down = is_down(UNLOCK), door_pressed = door_down && !S.unlock_down;
+    S.unlock_down = door_down;
+    S.glow.reset();
     if (S.broken["secure"]) {
-        S.rows.erase(SECURE);
+        S.rows.erase(SECURE), S.rows.erase(UNLOCK);
         if (S.securing) { // never leave them or a guard as they are now
             if (S.securing->guard && exists(*S.securing->guard))
                 call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {*S.securing->guard, false});
@@ -1524,7 +1681,7 @@ static void sync_secure()
         return;
     }
     if (!S.on["secure"]) {
-        S.rows.erase(SECURE);
+        S.rows.erase(SECURE), S.rows.erase(UNLOCK);
         if (S.securing)
             end_securing("switched off");
         return;
@@ -1538,22 +1695,31 @@ static void sync_secure()
             why = "your partner is not here";
         else if (in_vehicle(my_ped) || in_vehicle(partner))
             why = "one of you is in a vehicle";
-        else if (!S.securing) {
+        const bool both = why.empty();
+        if (both && (!S.securing || S.securing->single)) {
             const u32 site = store_here(my_ped);
             if (site == 0 || (security_left(site).empty() && !guard_to_shoot(site, my_ped, partner)))
                 why = site ? "no alarm, recorder or guard here" : "no store here";
         }
         if (why.empty())
-            S.rows[SECURE] = S.securing ? (S.securing->hunt ? "LEAVE THE GUARDS" : "LEAVE THE SECURITY") : secure_words(security_left(store_here(my_ped)));
+            S.rows[SECURE] = S.securing && !S.securing->single ? (S.securing->hunt ? "LEAVE THE GUARDS" : "LEAVE THE SECURITY") : secure_words(security_left(store_here(my_ped)));
         status("secure", why.empty() ? "offered" : "not offered: " + why);
+        if (both && S.securing && S.securing->single)
+            S.rows[UNLOCK] = "LEAVE THE DOOR";
+        else if (const u32 site = both ? store_here(my_ped) : 0; site != 0 && door_you_mean(site, my_ped))
+            S.rows[UNLOCK] = "UNLOCK THE DOOR";
+        status("unlock", S.rows.count(UNLOCK) ? "offered" : "not offered");
+    } else if (S.menu_open && door_pressed && S.made.count(UNLOCK)) {
+        S.rows.erase(UNLOCK);
+        order_unlock(my_ped, partner);
     } else if (S.menu_open && S.made.count(SECURE)) {
         if (pressed) {
             S.rows.erase(SECURE);
             S.last_status.erase("secure");
             order_secure(my_ped);
         }
-    } else if (!S.menu_open && S.rows.count(SECURE)) {
-        S.rows.erase(SECURE);
+    } else if (!S.menu_open && (S.rows.count(SECURE) || S.rows.count(UNLOCK))) {
+        S.rows.erase(SECURE), S.rows.erase(UNLOCK);
         S.last_status.erase("secure");
     }
     if (!S.securing)

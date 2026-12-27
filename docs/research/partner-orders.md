@@ -449,3 +449,17 @@ Game 1.0.2.1, VISE 0.9.9. Findings by version, oldest first: later entries corre
 - TASK_SHOOT_WITH_WEAPON in mode 1 needs a firing pattern at +0x44 (C6EE6B4C, e8bbb61c f_2603f). It was 0, so they only aimed. If no shot comes: TASK_COMBAT_PED. Not seen in game yet.
 - SET_ENTITY_NO_COLLISION_ENTITY (0x13B7360) works, but the walking task still goes around people. Those within 2.5 m of the panel or recorder are sent to where the partner was at the order. Not seen in game yet.
 - Tills: the first grab waited up to 12 s for a bag, and took everything within 1.9 m. Now 1 s, and two or three from one pile (0.7 m).
+
+## 1.12.24
+- 1.12.23 in game: real shots, but 0.4 to 2.6 s after the order, up to 3.8 s in a fight. Guards who gave up were shot. Money was taken through a wall.
+- A shot is seen by IS_PED_SHOOTING or by TIME_SINCE_PED_LAST_SHOT (seconds).
+- Gave up: PED::_IS_PED_INTIMIDATED (task 16E, 0x5E8F0E0), IS_PED_FLEEING, TASK::IS_PED_CUFFED. _IS_PED_COWERING always says no in this build.
+
+## 1.12.25: which tool a door takes (corrects 1.12.22)
+- What can be done at a door: 0xE7C7D0(which, person, entry) for 0 to 6, jump table 0x6758D6C. It goes by the record (+0x34) and the sort of door (component 0x4FBBE70 +0x50, byte +0xD).
+  - 2, snap gun (0xE7CFC0): sort 1 or 9, 0x1000 without 0x200000, closed, from the outside.
+  - 3, screwdriver (0xE7CC00): sort 17 or 18 (rolls up), 0x1000 from outside, always from inside. 0x36E5020 only picks between screwdriver and bare hands there.
+  - 4, explosives (0xE7D1B0): sort 1, 3 to 8 or 12, 0x100 without 0x1000, not barred (0x400).
+  - Seen: 01001CC3 = snap gun, 01000101 = explosives, 010010C3 = the back garage door of a pawn shop, screwdriver.
+- 1.12.24 in game: tellers were never told to empty the tills, 12 s each went into looking for a clear line. Now all of them are told at once, without a line.
+- _TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING with pattern C6EE6B4C did nothing for 0.5 s. The scripts mostly give it 0. Not seen in game yet.

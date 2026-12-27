@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.12.25 (test version)
+
+Includes 1.12.24, which was never released. The changes since then haven't been seen working in the game yet.
+
+New:
+
+- Unlock The Door, on the Crims page (Square, X on Xbox): your partner unlocks the locked door you look at, and does nothing else. If you use Square for another order, it goes on the button that is free.
+- Pink at the side of the screen that shows where the guard is your partner is about to shoot. It starts wide and gets smaller until they fire.
+
+Changed:
+
+- Take out the guards: your partner starts it, a second and a half after a warning. You don't have to shoot first.
+- All tellers are told to empty their tills at once, and your partner takes the money while they are at it.
+
+Fixed:
+
+- Guards who give up or run are not shot at.
+- The snap gun, the screwdriver or nothing: which one a door takes now follows the game's own rules. Doors that need explosives are left alone.
+- Money behind a wall or a shutter is no longer taken through it.
+- Guards who are still on their feet are not told to empty a till.
+
 ## 1.12.23 (test version)
 
 None of this has been seen working in the game yet.
