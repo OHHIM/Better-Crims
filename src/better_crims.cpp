@@ -188,7 +188,7 @@ void plain(const std::string& text, double left, double top, double size, const 
 void label(const std::string& text, double left, double top, double size); // like the words of a hint, from the left
 } // namespace ui
 
-constexpr const char* VERSION = "1.12.22";
+constexpr const char* VERSION = "1.12.23";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -294,7 +294,8 @@ struct Robbing {
     std::optional<Handle> collecting = std::nullopt; // money that lies around
     double collect_from = 0, till_done = NEVER;
     int collects = 0; // 0 the game's own task, 1 on foot
-    double grab_from = NEVER, walk_money = 0;
+    double grab_from = NEVER, walk_money = 0, in_reach = NEVER, asked_bag = 0; // in_reach: of the money, since
+    int bag_asks = 0;
     bool grab_plays = false;
     int money_taken = 0, bundles = 0;
     bool told_money = false;
@@ -409,7 +410,16 @@ struct Securing {
     double ordered_at = NEVER;
     u64 held = 0; // in their hands before it
     bool own = false; // the game's own animation, with its tools
-    double done_at = NEVER; // you finished the prompt for the lock
+    double done_at = NEVER, left_at = NEVER; // you finished the prompt for the lock; it went away without that
+    int again = 0; // times it was brought back
+    enum { DRAW, AIM, FIRE, FIGHT };
+    int shooting = DRAW; // at a guard: how far they are
+    double shoot_from = 0, shot_at = NEVER;
+    bool drawn = false;
+    struct Sent { Handle who; double at = -100; int times = 0; };
+    std::map<u64, Sent> sent; // people sent out of the way
+    std::array<float, 4> start{}; // where your partner was at the order
+    int near = 0; // people at the thing now
     bool from_outside = true; // not at any place or door yet
     std::string answers; // of the places tried
     size_t dictionary = 0; // of those the clip can be in
@@ -3018,6 +3028,7 @@ static void menu_number_event(const std::string& id, int value)
 
 static void clear_routes();
 static void press_survey(bool guards);
+static bool warp_event(const std::string& id);
 static void menu_event(const std::string& id, bool value)
 {
     for (int i = 0; i < ACTS; i++)
@@ -3035,6 +3046,7 @@ static void menu_event(const std::string& id, bool value)
         host::menu_go(id == "debug_page" ? 2 : 0);
     } else if (id == "route_clear") {
         clear_routes();
+    } else if (warp_event(id)) {
     } else if (id == "survey") {
         press_survey(false);
     } else if (id == "survey_guards") {
@@ -3091,6 +3103,11 @@ static void give_page()
     page::Tab debug{"Debug", {
         {HEADER, "", "For testing", ""},
         on("debug", "Show what they are doing", "In a store: their order, the places and doors they try, their way and their bag on the screen. The End key does the same. Off again after a restart."),
+        {HEADER, "", "Go to a store", ""},
+        {page::ACTION, "warp_bank", "Go to the nearest bank", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission."},
+        {page::ACTION, "warp_payday", "Go to the nearest payday loan store", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission."},
+        {page::ACTION, "warp_pawn", "Go to the nearest pawn shop", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission."},
+        {page::ACTION, "warp_jewelry", "Go to the nearest jewelry store", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission."},
         {HEADER, "", "The way to a store's security", ""},
         {page::ACTION, "route_clear", "Clear the routes and look again", "Forgets the ways in that were found at the store you are at, and looks for them again from where your partner is. Now: " + S.route_words + "."}}};
     page::Tab buttons{"Buttons", {{HEADER, "", "Controller, keyboard and mouse", ""}}};
@@ -3184,6 +3201,10 @@ static void make_menu()
     host::menu_toggle("debug", "Show what your partner is doing in a store", "For testing: the order, the case they are at, their way there, their tasks and their bag, on the screen. The End key does the same. Off again after a restart.", S.on["debug"]);
     host::menu_action("route_info", "Route: no store near", "The store you are at, and its way in to the alarm.");
     host::menu_action("route_clear", "Clear the routes and look again", "Forgets the ways in that were found at the store you are at, and looks for them again from where your partner is.");
+    host::menu_action("warp_bank", "Go to the nearest bank", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission.");
+    host::menu_action("warp_payday", "Go to the nearest payday loan store", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission.");
+    host::menu_action("warp_pawn", "Go to the nearest pawn shop", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission.");
+    host::menu_action("warp_jewelry", "Go to the nearest jewelry store", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission.");
     host::menu_action("survey_guards", "Survey the security", "Takes you past the banks, cash places, jewellers, pawn and gun shops, and every other store where a guard was seen, and waits at each until its people are there. About half a minute each. On foot, and save your game first. Choose it again to stop.");
     host::menu_action("survey", "Survey every store", "Takes you past every store that can be robbed, a few seconds each, and writes down what is in them and what guards them (better_crims_stores.json, next to the settings). On foot. Save your game first. Choose it again to stop: you are put back where you were, and the next time it goes on with the rest.");
     host::menu_page(0);

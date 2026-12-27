@@ -29,6 +29,8 @@ struct Survey {
     float stand[3] = {};
 };
 static Survey V;
+struct Warping { int store; const char* name; double from, next = 0; float home[3]; };
+static std::optional<Warping> W;
 
 static void save_survey()
 {
@@ -241,6 +243,8 @@ static void press_survey(bool guards)
 {
     if (V.running)
         return end_survey("stopped from the menu");
+    if (W)
+        return;
     const Handle my_ped = player_ped();
     if (!V.listed)
         return show("The list of stores isn't there yet, try again in a moment");
@@ -268,6 +272,93 @@ static void press_survey(bool guards)
     say(fmt("survey: started from %.1f %.1f %.1f", V.home[0], V.home[1], V.home[2]));
 }
 
+// For testing: to the nearest store of a kind, inside, with your partner. A store you are at already doesn't count.
+struct WarpTo { const char *id, *name; std::vector<u32> kinds; };
+static const std::vector<WarpTo>& warps()
+{
+    static const std::vector<WarpTo> list = {{"warp_bank", "bank", {host::joaat("bank")}}, {"warp_payday", "payday loan store", {0xB8650D01}}, {"warp_pawn", "pawn shop", {host::joaat("pawn"), host::joaat("pawnweapon")}}, {"warp_jewelry", "jewelry store", {host::joaat("jewelry")}}};
+    return list;
+}
+
+static void end_warp(bool there)
+{
+    const Handle my_ped = player_ped(), partner = partner_now();
+    if (exists(my_ped)) {
+        if (!there)
+            put_at(my_ped, W->home);
+        call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", {my_ped, false});
+        call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {my_ped, false});
+    }
+    if (there && exists(partner) && alive(partner) && partner != my_ped && !in_vehicle(partner)) { // next to you, where there is floor
+        const Spot3 me = {V.stand[0], V.stand[1], V.stand[2] - 1, 0};
+        for (int i = 0; i < 8; i++) {
+            const float x = static_cast<float>(me[0] + std::cos(i * 0.7853982)), y = static_cast<float>(me[1] + std::sin(i * 0.7853982));
+            const auto floor = floor_under(my_ped, x, y, me[2] + 0.9F, 1.5F);
+            if (!floor || std::fabs(*floor - me[2]) > 0.2F || ray(my_ped, {me[0], me[1], me[2] + 1, 0}, {x, y, me[2] + 1, 0}))
+                continue;
+            const float to[3] = {x, y, *floor + 1};
+            put_at(partner, to);
+            break;
+        }
+    }
+    show(fmt(there ? "You are at the nearest %s" : "The nearest %s didn't load, you are back", W->name));
+    say(fmt("warp: %s", there ? "there" : "it didn't load, back"));
+    W.reset();
+}
+
+static void press_warp(const WarpTo& to)
+{
+    const Handle my_ped = player_ped();
+    if (!V.listed)
+        return show("The list of stores isn't there yet, try again in a moment");
+    if (W || V.running || !alive(my_ped) || in_vehicle(my_ped) || host::mission() || in_cutscene() || swapping() || S.robbing || S.securing)
+        return show("On foot, and not in a mission or with an order or survey running");
+    const Spot3 me = place_of(my_ped);
+    int best = -1;
+    double least = 0;
+    for (size_t i = 0; i < V.stores.size(); i++) {
+        const Store& t = V.stores[i];
+        const double way = std::hypot(double(t.at[0]) - me[0], double(t.at[1]) - me[1]);
+        if (way > 40 && std::find(to.kinds.begin(), to.kinds.end(), t.kind) != to.kinds.end() && (best < 0 || way < least))
+            best = static_cast<int>(i), least = way;
+    }
+    if (best < 0)
+        return show(fmt("No %s found", to.name));
+    const Store& t = V.stores[static_cast<size_t>(best)];
+    W = Warping{best, to.name, S.clock, S.clock + 0.5, {me[0], me[1], me[2]}};
+    V.look_turn = 0;
+    call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", {my_ped, true});
+    call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {my_ped, true});
+    const float up[3] = {t.at[0], t.at[1], t.at[2] + 1};
+    put_at(my_ped, up);
+    show(fmt("To the nearest %s, %.0f m away", to.name, least));
+    say(fmt("warp: to the %s %08X, %.0f m away", to.name, t.site, least));
+}
+
+static bool warp_event(const std::string& id)
+{
+    for (const WarpTo& to : warps())
+        if (id == to.id)
+            return press_warp(to), true;
+    return false;
+}
+
+static bool warping() // true while that goes on
+{
+    if (!W)
+        return false;
+    const Handle my_ped = player_ped();
+    if (!alive(my_ped) || host::mission() || in_cutscene() || swapping() || S.clock - W->from > 25)
+        return end_warp(false), true;
+    if (S.clock < W->next)
+        return true;
+    W->next = S.clock + 0.3;
+    Store& t = V.stores[static_cast<size_t>(W->store)];
+    if (look_at_store(t, my_ped, false) && go_inside(t, my_ped))
+        end_warp(true);
+    return true;
+}
+
 static void sync_survey()
 {
     S.part = "survey";
@@ -278,6 +369,8 @@ static void sync_survey()
             list_stores();
         return;
     }
+    if (warping())
+        return;
     if (V.changed && S.clock >= V.save_at)
         V.save_at = S.clock + 5, save_survey();
     const Handle my_ped = player_ped();

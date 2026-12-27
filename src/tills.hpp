@@ -1,7 +1,7 @@
 // Money from tills without a hand on anyone. Whoever stands at a till is held at gunpoint and empties it themselves, the way the game's own
 // scripts have cashiers do it (_STUFF_ROBBERY_ITEM_FOR_PED for the cashier, mode 1, e2da123d f_c871), and your partner collects what comes
 // out. What others got out of a till, for you or by themselves, is collected too, after everything else.
-constexpr double TILL_ROUND = 3, AIM_FROM = 7, TELLER_TIME = 25, GRAB_FROM = 1.5; // metres, seconds
+constexpr double TILL_ROUND = 3, AIM_FROM = 7, TELLER_TIME = 25, GRAB_FROM = 1.5, ONE_PILE = 0.7, BAG_WAIT = 1; // metres, seconds
 // The bundles the tellers of a bank put down: seen in game, of a till with 18000 two of 5000 and then four of 2000.
 constexpr std::pair<u32, int> BUNDLES[] = {{0x171950A2, 5000}, {0x30122F21, 2000}};
 constexpr u32 MARKED_BILLS[] = {0x38AA25DF, 0x0E75D177, 0x20B875FC, 0x4D394EFD, 0xFAEF2A6A}; // the first is what the game's scripts give when they give one
@@ -26,7 +26,7 @@ static void sync_tills()
     static double next = 0;
     if (S.clock < next && next < S.clock + 1)
         return;
-    next = S.clock + 0.5;
+    next = S.clock + (S.robbing ? 0.15 : 0.5); // one till at a time
     const Handle my_ped = player_ped();
     if (!alive(my_ped) || in_vehicle(my_ped))
         return;
@@ -97,29 +97,50 @@ static bool loose_here(u32 site)
     return std::any_of(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == site && !l.given_up && exists(l.what); });
 }
 
-// Everything within reach of them goes into their bag. The game doesn't note down what a character it plays takes, so it is done here, as
-// for the cases.
-static void sweep_money(Handle partner)
+// How many more fit in the bag on their back, with what still has to go into it. Without a bag: as if it were an empty one.
+static int room_for(Handle partner)
+{
+    const Robbing& r = *S.robbing;
+    int fill = 0;
+    for (const Bag& b : bags_of(partner, true))
+        if (filling(b))
+            fill = b.fill;
+    for (const u32 item : r.owed)
+        fill += size_of(item);
+    const int one = std::max(size_of(MARKED_BILLS[1]), 1);
+    return fill >= FULL ? 0 : (FULL - fill + one - 1) / one;
+}
+
+// One grab: the bundle they are at and those next to it, three of them, or now and then two. The game doesn't note down what a character it
+// plays takes, so it is put in their bag here, as for the cases.
+static void take_money(Handle partner, const Spot3& at)
 {
     Robbing& r = *S.robbing;
-    const Spot3 from = place_of(partner);
-    int many = 0, worth = 0;
+    static std::mt19937 dice{std::random_device{}()};
+    const int hand = std::uniform_int_distribution<int>(1, 4)(dice) == 1 ? 2 : 3, room = room_for(partner);
+    std::vector<std::pair<double, State::Loose*>> near;
     for (State::Loose& l : S.loose) {
-        if (l.site != r.site || !exists(l.what) || call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {l.what}).yes())
+        if (l.site != r.site || l.given_up || !exists(l.what) || call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {l.what}).yes())
             continue;
-        const Spot3 at = place_of(l.what);
-        if (flat(from, at) > GRAB_FROM + 0.4 || std::fabs(at[2] - from[2]) > 1.6)
-            continue;
-        many++, worth += l.worth, r.owed.push_back(l.item);
-        call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", {l.what, true, true});
+        const Spot3 there = place_of(l.what);
+        if (const double off = flat(at, there); off < ONE_PILE && std::fabs(there[2] - at[2]) < 0.6)
+            near.push_back({off, &l});
+    }
+    std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    int many = 0, worth = 0;
+    for (const auto& [off, l] : near) {
+        if (many >= std::min(hand, room))
+            break;
+        many++, worth += l->worth, r.owed.push_back(l->item);
+        call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", {l->what, true, true});
         Buf<16> what;
-        std::memcpy(what.d, static_cast<const void*>(&l.what), 16);
+        std::memcpy(what.d, static_cast<const void*>(&l->what), 16);
         call("ENTITY::DELETE_ENTITY", "buf->", {what});
-        l.given_up = true;
+        l->given_up = true;
     }
     r.bundles += many, r.told_money = r.told_money || many > 0;
     r.money_taken += worth, r.emptied += many > 0 ? 1 : 0;
-    say(fmt("tills: %d bundles taken, %d in all, waiting for a bag: %d, on them: %s", many, worth, static_cast<int>(r.owed.size()), on_them(partner).c_str()));
+    say(fmt("tills: %d of %d bundles taken in one grab, %d in all, waiting for a bag: %d, on them: %s", many, static_cast<int>(near.size()), worth, static_cast<int>(r.owed.size()), on_them(partner).c_str()));
 }
 
 // They go to what lies there, first with the game's own task, which also takes a bag out, and on foot when that doesn't get them there.
@@ -128,8 +149,9 @@ static bool collect_loose(Handle partner)
 {
     Robbing& r = *S.robbing;
     const auto done = [&] {
-        r.collecting.reset(), r.grab_from = NEVER, r.next = 0;
-        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+        r.collecting.reset(), r.grab_from = r.in_reach = NEVER, r.next = 0;
+        if (on_back(partner) || !robs_now(partner)) // or they are just taking a bag out
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
         return true;
     };
     if (r.collecting) {
@@ -146,9 +168,10 @@ static bool collect_loose(Handle partner)
                             break;
                         }
             }
-            if (S.clock - r.grab_from < 1.4)
+            if (S.clock - r.grab_from < (r.rush ? 0.8 : 1.1))
                 return true;
-            sweep_money(partner);
+            if (exists(*r.collecting))
+                take_money(partner, place_of(*r.collecting));
             return done();
         }
         if (one == S.loose.end() || !exists(one->what)) {
@@ -158,7 +181,17 @@ static bool collect_loose(Handle partner)
         r.doing = fmt("going to the money, %d bundles lie there", static_cast<int>(std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && !l.given_up; })));
         const Spot3 from = place_of(partner), at = place_of(one->what);
         const double way = flat(from, at);
-        if (way < GRAB_FROM && std::fabs(at[2] - from[2]) < 1.6 && (on_back(partner) || since > 12)) {
+        const bool reach = way < GRAB_FROM && std::fabs(at[2] - from[2]) < 1.6;
+        r.in_reach = !reach ? NEVER : r.in_reach == NEVER ? S.clock : r.in_reach;
+        // The game's task takes a bag out as well. The money doesn't wait for that, only the last of it: without a bag it would be lost.
+        const bool last = std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && !l.given_up; }) <= 3;
+        const bool bag = on_back(partner);
+        if (!bag && !robs_now(partner) && r.bag_asks < 6 && S.clock - r.asked_bag > 1.5) { // it can be over at once, right after the gun was put away
+            r.bag_asks++, r.asked_bag = S.clock;
+            say(fmt("tills: no bag on their back and the game's task is over, asked again (%d)", r.bag_asks));
+            call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, TILL, one->till, one->what, Handle{}, 0u, pace(), false});
+        }
+        if (reach && (bag || S.clock - r.in_reach > (last ? 8 : BAG_WAIT))) {
             if (!robs_now(partner))
                 call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false}), turn_to(partner, at);
             r.grab_from = S.clock, r.grab_plays = false;
@@ -177,17 +210,22 @@ static bool collect_loose(Handle partner)
             r.walk_money = S.clock + 2.5, follow_route(partner, at);
         return true;
     }
+    if (on_back(partner) && loose_here(r.site) && room_for(partner) == 0) { // no more fits: it is handed over first, and the rest goes into the next one
+        r.doing = "no more fits in their bag, the rest of the money waits";
+        return true;
+    }
     const State::Loose* best = nullptr;
     for (const State::Loose& l : S.loose)
         if (l.site == r.site && !l.given_up && exists(l.what) && !call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {l.what}).yes() && (!best || apart(partner, l.what) < apart(partner, best->what)))
             best = &l;
     if (!best)
         return false;
-    r.collecting = best->what, r.collect_from = S.clock, r.collects = 0, r.grab_from = NEVER;
+    r.collecting = best->what, r.collect_from = S.clock, r.collects = 0, r.grab_from = r.in_reach = NEVER, r.asked_bag = S.clock, r.bag_asks = 0;
     for (const u32 dictionary : dictionaries_of(AT_RECORDER.sets[0]))
         call("STREAMING::REQUEST_ANIM_DICT", "u32->", {dictionary});
     say(fmt("tills: to the money at till %d, %.1f m away, item %08X", best->till, apart(partner, best->what), best->item));
-    call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, TILL, best->till, best->what, Handle{}, 0u, pace(), false});
+    if (on_back(partner) || !robs_now(partner) || apart(partner, best->what) > GRAB_FROM) // else they are taking a bag out: a new order would begin that again
+        call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, TILL, best->till, best->what, Handle{}, 0u, pace(), false});
     return true;
 }
 
@@ -200,7 +238,7 @@ static void end_teller(Handle partner)
         call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {r.teller->who, false});
     if (exists(partner)) {
         call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
-        call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, UNARMED, true, 0, false, false, 0});
+        call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, UNARMED, true, 0, false, false, 4});
     }
     r.teller.reset();
 }

@@ -443,3 +443,9 @@ Game 1.0.2.1, VISE 0.9.9. Findings by version, oldest first: later entries corre
 - Names of tools in the scripts: tool_snap_gun, tool_screwdriver, tool_slim_jim, tool_key_cloner, tool_crowbar, tool_lockpick, tool_bolt_cutters. MinigameType: 8 slim jim, 17 screwdriver, 20 key cloner, 21 snap gun.
 - Cars: how the game chooses between slim jim and key cloner isn't known. Debug view and log ("car: ...") show lock state, _SUPPORTS_VEHICLE_KEYS, _VEHICLE_IS_KEY_LOCKED of the car next to you, to hold against the game's own prompt.
 - Bank 298A7957 with 1.12.20/21: 14 bundles, 55000, bag to 70%. Items of the bundles: 171950A2 = 0E75D177, 30122F21 = 4D394EFD, each 5% of a bag. Missed: he held a teller for 25 s while money lay at two tills, and bundles put down more than 8 s after a till last fell weren't noticed.
+
+## 1.12.23: the prompt decides, a real shot, people sent out, grabs of three
+- 1.12.22 in game: the screwdriver shows. The lock opened by itself after 12 seconds: that was the mod's own limit, not the game. The prompt waits. Finished = the clip 3A2C7FD0 or B7C6BC4E of the sets 4B375787 / 520473AD (state EDDF41D9). Left = "exit" (728E4B44) of C575C92A (state 6AD08B3F).
+- TASK_SHOOT_WITH_WEAPON in mode 1 needs a firing pattern at +0x44 (C6EE6B4C, e8bbb61c f_2603f). It was 0, so they only aimed. If no shot comes: TASK_COMBAT_PED. Not seen in game yet.
+- SET_ENTITY_NO_COLLISION_ENTITY (0x13B7360) works, but the walking task still goes around people. Those within 2.5 m of the panel or recorder are sent to where the partner was at the order. Not seen in game yet.
+- Tills: the first grab waited up to 12 s for a bag, and took everything within 1.9 m. Now 1 s, and two or three from one pile (0.7 m).

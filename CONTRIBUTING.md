@@ -41,10 +41,10 @@ Make your pull request against the `dev` branch. `main` is the last full release
 
 ## Open
 
-- **Which tool a lock takes.** Snap gun or screwdriver is read from the door (`tool_for` in `src/security.hpp`). Not seen in game yet. The log line starts with `secure: the lock takes`.
-- **Guards.** Your partner aims, but no shot of their own was seen yet. After 2.5 seconds the mod fires one for them (`wound` in `src/security.hpp`).
-- **Money of the tellers.** They go straight for the first bundle since 1.12.22. Not seen in game yet.
-- **People in the way.** Nobody near your partner should be able to bump into them during the security. Not seen in game yet.
+- **Locks.** The screwdriver was seen in game. Not seen yet: that the lock waits for the prompt, however long you take (`pick` in `src/security.hpp`).
+- **Guards.** Until 1.12.22 your partner only aimed, as the order to shoot had no firing pattern. It has one now, and a normal fight as the second try (`wound` in `src/security.hpp`). Not seen in game yet.
+- **Money of the tellers.** Two or three bundles a grab, a second after they get there (`src/tills.hpp`). Not seen in game yet.
+- **People in the way.** Whoever stands at an alarm or a recorder is sent out of the room (`send_away` in `src/security.hpp`). Not seen in game yet.
 - **Cars.** The game has a slim jim and a key cloner. How it chooses between them isn't known. The debug view shows the lock of the car next to you.
 - **Buttons.** D-pad up and L3 only work through the launcher. The game's own names for them aren't known.
 - Other controllers than PlayStation, and keyboards, need testing.

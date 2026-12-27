@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.12.23 (test version)
+
+None of this has been seen working in the game yet.
+
+New:
+
+- Debug page: go to the nearest bank, payday loan store, pawn shop or jewelry store, together with your partner.
+
+Fixed:
+
+- A lock no longer opens by itself after 12 seconds. You have to finish the prompt. If you leave it, it comes back.
+- Your partner takes out their gun and shoots at a guard themselves. Before, they only aimed and the guard fell down.
+- People who stand at an alarm or a recorder are sent out of the way. Walking through them wasn't enough.
+- Your partner starts on the money of a teller after about a second. Before, they waited up to 12 seconds for a bag.
+- They take two or three bundles at a time from one pile, and no more than fits in their bag.
+
 ## 1.12.22 (pre-release)
 
 A test version, for people who want to help with the mod. Things marked "not tested" haven't been seen working in the game yet.
