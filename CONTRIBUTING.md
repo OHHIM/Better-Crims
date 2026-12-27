@@ -6,7 +6,7 @@ Make your pull request against the `dev` branch. `main` is the last full release
 
 1. `pip install ziglang`, then `python build.py`. This makes `better_crims.asi`.
 2. Put it in the `plugins` folder, see [Install](README.md#install).
-3. With `enable_plugin_watch = true` in `vise.ini` you can copy a new build over the old one while the game runs. It loads when the game isn't paused. Look for `Better Crims x.y.z loaded` in `vise.log`.
+3. With `enable_plugin_watch = true` in `vise.ini` you can copy a new build over the old one while the game runs. It loads when the game isn't paused. Look for `Better Crims x.y.z loaded` in `crims.log`.
 
 ## Checks
 

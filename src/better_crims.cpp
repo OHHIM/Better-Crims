@@ -654,7 +654,7 @@ static Ret call(const char* name, const char* sig, std::initializer_list<Arg> ar
         if (!S.broken[S.part]) {
             S.broken[S.part] = true;
             say(S.part + " turned off: " + name + " failed: " + why);
-            show("Better Crims: " + S.part + " turned off, see vise.log");
+            show("Better Crims: " + S.part + " turned off, see crims.log");
         }
     }
     return out;
@@ -1916,7 +1916,7 @@ static void dress()
             } else {
                 S.broken["clothes"] = true;
                 say("clothes turned off: three outfits were accepted but nothing changed");
-                show(name + "'s clothes did not change: clothes turned off, see vise.log");
+                show(name + "'s clothes did not change: clothes turned off, see crims.log");
             }
         }
         return;

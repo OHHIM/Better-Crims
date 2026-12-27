@@ -22,7 +22,50 @@ static std::string g_folder; // where this plugin is, with a \ at the end
 static bool g_idle = false; // the old script is still there
 
 static vise_str_view_t view_of(const std::string& s) { return {s.data(), s.size()}; }
-static void log_line(const std::string& line, vise_log_level_t level = VISE_LOG_INFO) { if (g_api) g_api->log(g_api->ctx, level, view_of(line)); }
+
+// The mod's own log: plugins\crims.log, new at every start. The one from the start before is kept as crims.old.log, so a
+// crash can still be read after the game was started again. Every line is written at once, for the same reason.
+namespace journal {
+static std::mutex g_lock; // lines come from the game's thread, the drawing one and the worker
+static FILE* g_file;
+
+static void line(const std::string& text, vise_log_level_t level = VISE_LOG_INFO)
+{
+    const std::lock_guard<std::mutex> lock(g_lock);
+    if (!g_file)
+        return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    const size_t from = text.rfind("[BC] ", 0) == 0 ? 5 : 0; // that tag is for vise.log, here every line is ours
+    std::fprintf(g_file, "%02d:%02d:%02d.%03d %-5s %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
+        level == VISE_LOG_ERROR ? "ERROR" : level == VISE_LOG_WARN ? "WARN" : "INFO", text.c_str() + from);
+    std::fflush(g_file);
+}
+
+static void open()
+{
+    const std::string file = g_folder + "crims.log";
+    MoveFileExA(file.c_str(), (g_folder + "crims.old.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+    const std::lock_guard<std::mutex> lock(g_lock);
+    g_file = std::fopen(file.c_str(), "w");
+}
+
+static void close()
+{
+    const std::lock_guard<std::mutex> lock(g_lock);
+    if (g_file)
+        std::fclose(g_file);
+    g_file = nullptr;
+}
+} // namespace journal
+
+// Into both logs.
+static void log_line(const std::string& line, vise_log_level_t level = VISE_LOG_INFO)
+{
+    journal::line(line, level);
+    if (g_api)
+        g_api->log(g_api->ctx, level, view_of(line));
+}
 
 #include "sony_pad.hpp"
 
@@ -217,7 +260,13 @@ namespace host {
 bool available()
 {
     int32_t yes = 0;
-    return g_api->query_capability(g_api->ctx, view_of("natives"), &yes) == VISE_OK && yes;
+    const bool is = g_api->query_capability(g_api->ctx, view_of("natives"), &yes) == VISE_OK && yes;
+    static int told = -1;
+    if (told != is) {
+        told = is;
+        journal::line(is ? "game functions: ready" : "game functions: not there, the mod waits for them");
+    }
+    return is;
 }
 
 static bool invoke(u64 hash, const Arg* args, size_t n, Ret& out, std::string& why)
@@ -1349,16 +1398,8 @@ static bool there(const std::string& file) { return GetFileAttributesA(file.c_st
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 {
-    if (!host || !info || host->abi_major != VISE_ABI_MAJOR)
+    if (!host || !info)
         return VISE_ERR_ABI_MISMATCH;
-    if (host->abi_minor < 2 || host->size < offsetof(vise_host_api_v1, target_image) + sizeof(void*))
-        return VISE_ERR_ABI_MISMATCH;
-    static const std::string name = "Better Crims", version = VERSION, author = "OhHim";
-    info->size = sizeof *info;
-    info->abi_major = VISE_ABI_MAJOR;
-    info->abi_minor = 2; // nothing newer is used
-    info->name = view_of(name), info->version = view_of(version), info->author = view_of(author);
-    g_api = host;
     HMODULE self = nullptr;
     char path[MAX_PATH];
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(&g_api), &self);
@@ -1371,6 +1412,30 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     const std::string copies = "\\.vise-hot\\";
     if (g_folder.size() > copies.size() && g_folder.compare(g_folder.size() - copies.size(), copies.size(), copies) == 0)
         g_folder.resize(g_folder.size() - copies.size() + 1);
+    journal::open();
+    char game[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, game, sizeof game - 1);
+    const char* const exe = std::strrchr(game, '\\'); // only its name: the folder can have yours in it
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    journal::line(fmt("Better Crims %s, %04d-%02d-%02d, in %s, VISE ABI %u.%u", VERSION, t.wYear, t.wMonth, t.wDay, exe ? exe + 1 : game, static_cast<unsigned>(host->abi_major), static_cast<unsigned>(host->abi_minor)));
+    if (host->abi_major != VISE_ABI_MAJOR || host->abi_minor < 2 || host->size < offsetof(vise_host_api_v1, target_image) + sizeof(void*)) {
+        journal::line(fmt("not started: this VISE does not fit, the mod needs ABI %u.2 or a newer %u", static_cast<unsigned>(VISE_ABI_MAJOR), static_cast<unsigned>(VISE_ABI_MAJOR)), VISE_LOG_ERROR);
+        journal::close();
+        return VISE_ERR_ABI_MISMATCH;
+    }
+    static const std::string name = "Better Crims", version = VERSION, author = "OhHim";
+    info->size = sizeof *info;
+    info->abi_major = VISE_ABI_MAJOR;
+    info->abi_minor = 2; // nothing newer is used
+    info->name = view_of(name), info->version = view_of(version), info->author = view_of(author);
+    g_api = host;
+    std::string able;
+    for (const char* what : {"natives", "hooks", "pause_menu", "overlay_draw"}) {
+        int32_t yes = 0;
+        able += std::string(able.empty() ? "" : ", ") + what + (g_api->query_capability(g_api->ctx, {what, std::strlen(what)}, &yes) == VISE_OK && yes ? " yes" : " no");
+    }
+    journal::line("VISE has: " + able);
     // The test version was a script. Both at once would do everything twice.
     if (there(g_folder + "..\\scripts\\BetterCrims.luau")) {
         g_idle = true;
@@ -1391,8 +1456,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
 {
-    if (g_idle)
+    if (g_idle) {
+        journal::close();
         return;
+    }
     host->unregister_tick(host->ctx, g_tick);
     if (host::g_menu)
         host::g_menu->unregister_submenu(host::g_page_handle);
@@ -1404,5 +1471,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     patch::g_stop = true;
     if (patch::g_worker.joinable())
         patch::g_worker.join();
+    journal::line("stopped");
+    journal::close();
     g_api = nullptr;
 }

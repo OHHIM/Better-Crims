@@ -183,7 +183,7 @@ You need GTA VI, Xbox build 1.0.2.1, on PC and [VISE](https://github.com/letilav
 
 To update, close the game and replace `better_crims.asi`. Your settings are kept.
 
-To remove the mod, close the game and delete `better_crims.asi` and `better_crims.json` from the `plugins` folder.
+To remove the mod, close the game and delete `better_crims.asi`, `better_crims.json`, `crims.log` and `crims.old.log` from the `plugins` folder.
 
 ## Good to know
 
@@ -193,7 +193,8 @@ To remove the mod, close the game and delete `better_crims.asi` and `better_crim
 - If you aim near a safehouse in first person, the gun can sit in the wrong place. Third person is fine there.
 - Disable security: if your partner stands still, wait a few seconds. They try again from another spot.
 - I tested it with VODKA and Darner and a PlayStation controller. In Darner the mod reads that controller itself. A player confirmed that the buttons work in Tequila. The button pictures are untested on other controllers.
-- If something goes wrong in a store, press End to show what your partner is doing and send me a picture with your `vise.log`. It is off every time the game starts.
+- If something goes wrong in a store, press End to show what your partner is doing and send me a picture with your `crims.log`. It is off every time the game starts.
+- The mod keeps its own log, `crims.log`, in the `plugins` folder. It is new at every start; the one before is `crims.old.log`. After a crash, copy it before you start the game twice.
 - No game files are changed. The mod edits a few bytes of two game scripts in memory: one so quick equip puts each gun in the right slot, one so your mask doesn't take off your partner's hat and glasses. Through VISE it also steps in at two places in the game's code: one for the first person field of view, one so your partner always swings at the glass. If the game version is different, it leaves them alone.
 
 ## Build it yourself
