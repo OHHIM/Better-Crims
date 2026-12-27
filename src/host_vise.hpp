@@ -24,6 +24,8 @@ static bool g_idle = false; // the old script is still there
 static vise_str_view_t view_of(const std::string& s) { return {s.data(), s.size()}; }
 static void log_line(const std::string& line, vise_log_level_t level = VISE_LOG_INFO) { if (g_api) g_api->log(g_api->ctx, level, view_of(line)); }
 
+#include "sony_pad.hpp"
+
 // two small changes to scripts of the game, in memory ---------------------------------------------
 //
 // tiles: When a weapon wheel opens, the "gamemodes" script (function at 0x9f745) puts long guns that are new on you in its
@@ -321,6 +323,26 @@ bool mission()
 static std::map<std::string, std::string> g_settings; // the value as it is in the file
 static std::string settings_file() { return g_folder + "better_crims.json"; }
 
+bool save_file(const char* name, const std::string& text)
+{
+    FILE* f = std::fopen((g_folder + name).c_str(), "wb");
+    if (!f)
+        return false;
+    const bool all = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    return std::fclose(f) == 0 && all;
+}
+bool load_file(const char* name, std::string& text)
+{
+    FILE* f = std::fopen((g_folder + name).c_str(), "rb");
+    if (!f)
+        return false;
+    char part[4096];
+    for (size_t got; (got = std::fread(part, 1, sizeof part, f)) > 0;)
+        text.append(part, got);
+    std::fclose(f);
+    return true;
+}
+
 static bool load(const std::string& file)
 {
     FILE* f = std::fopen(file.c_str(), "rb");
@@ -390,6 +412,13 @@ void set(const std::string& key, bool value)
     put(key, value ? "true" : "false");
 }
 void remove(const std::string& key) { if (g_settings.erase(key)) save(); }
+int remove_all(const std::string& start)
+{
+    const auto gone = std::erase_if(g_settings, [&](const auto& s) { return s.first.compare(0, start.size(), start) == 0; });
+    if (gone != 0)
+        save();
+    return static_cast<int>(gone);
+}
 
 static const std::map<std::string, int>& key_codes()
 {
@@ -429,10 +458,30 @@ std::string pressed_key()
     return "";
 }
 bool any_key() { return !pressed_key().empty(); }
-bool pad_down(const char* name) { return (vise::luau::current_pad_state().buttons & vise::luau::resolve_pad_button(name)) != 0; }
-double pad_axis(const char* name) { const int axis = vise::luau::resolve_pad_axis(name); return axis < 0 ? 0 : vise::luau::current_pad_state().axes[static_cast<size_t>(axis)]; }
-std::string pad_type() { return std::string(vise::luau::current_pad_type()); }
-std::string pad_about() { return std::string(vise::luau::current_pad_backend()) + ", " + std::string(vise::luau::current_pad_name()); }
+// The controller: VISE's, or a PlayStation one read here when VISE has none.
+static sony::Reader g_sony;
+static vise::luau::PadState pad_now()
+{
+    if (const vise::luau::PadState& theirs = vise::luau::current_pad_state(); theirs.connected)
+        return theirs;
+    sony::Report r;
+    bool dualsense = true;
+    if (!g_sony.poll(r, dualsense))
+        return {};
+    vise::luau::PadState state = vise::luau::make_pad_state(r.buttons, r.l2, r.r2, r.lx, r.ly, r.rx, r.ry);
+    state.connected = true;
+    state.type = dualsense ? vise::luau::PadType::DualSense : vise::luau::PadType::DualShock;
+    return state;
+}
+bool pad_down(const char* name) { return (pad_now().buttons & vise::luau::resolve_pad_button(name)) != 0; }
+double pad_axis(const char* name) { const int axis = vise::luau::resolve_pad_axis(name); return axis < 0 ? 0 : pad_now().axes[static_cast<size_t>(axis)]; }
+std::string pad_type() { return std::string(vise::luau::pad_type_name(pad_now().type)); }
+std::string pad_about()
+{
+    if (!vise::luau::current_pad_state().connected && pad_now().connected)
+        return "read by the mod";
+    return std::string(vise::luau::current_pad_backend()) + ", " + std::string(vise::luau::current_pad_name());
+}
 
 u32 joaat(const std::string& text)
 {
@@ -445,6 +494,14 @@ u32 joaat(const std::string& text)
     h += h << 3;
     h ^= h >> 11;
     return h + (h << 15);
+}
+
+void keep(const std::string& rows) { SetEnvironmentVariableA("BETTER_CRIMS_ROWS", rows.empty() ? nullptr : rows.c_str()); }
+std::string kept()
+{
+    char rows[256] = {};
+    const DWORD size = GetEnvironmentVariableA("BETTER_CRIMS_ROWS", rows, sizeof rows);
+    return size < sizeof rows ? std::string(rows, size) : std::string();
 }
 
 bool slowest(std::string&) { return false; } // that list is of Luau scripts
@@ -807,7 +864,7 @@ static void add_menu()
     }
     g_menu = menu;
     for (Item& i : g_items) {
-        if ((i.page != 0 || i.id == "binds") && !full_menu())
+        if ((i.page != 0 || i.id == "binds" || i.id == "debug_page") && !full_menu())
             continue;
         vise_status_t status = VISE_ERR_NOT_SUPPORTED;
         if (i.kind == TOGGLE)
@@ -1099,7 +1156,7 @@ static int32_t VISE_CALL on_select(void*, vise_handle_t entry)
     const std::lock_guard<std::mutex> lock(g_lock);
     if (!g_given || !ready() || g_open)
         return 1;
-    page::g_font = &font::g_atlas;
+    page::g_font = font::g_use;
     g_page.before = ~0u, g_page.wants_out = false, g_page.done_all = true;
     g_page.show(0);
     g_open = true, g_closing = false, g_last = std::chrono::steady_clock::now();
@@ -1273,16 +1330,15 @@ static void VISE_CALL on_tick(void*, double dt)
         vise::luau::request_pad_polling();
         vise::luau::poll_pad_backend();
         mod_tick(dt);
-        static double clock = 0, next = 6;
-        static int tries = 0, state = 0;
+        static double clock = 0;
         clock += dt;
-        if ((font::g_state == 0 || font::g_state == 3) && tries < 4 && clock >= next)
-            next = clock + 20, tries++, state = 1, font::start();
-        if (font::g_state != state && (state = font::g_state) >= 2) {
-            log_line(std::string("[BC] font: ") + (state == 2 ? "ready, " : "no, ") + font::g_why);
-            if (state == 2)
-                log_line("[BC] pause page: " + pause::add());
-        }
+        if (font::g_state == 0 && clock >= 6)
+            font::start();
+        static bool added = false;
+        if (font::g_state == 2 && !added)
+            added = true, log_line("[BC] pause page: " + pause::add());
+        if (const std::string news = font::news(); !news.empty())
+            log_line("[BC] font: " + news);
     } catch (const std::exception& e) {
         log_line(std::string("[BC] stopped: ") + e.what(), VISE_LOG_ERROR);
         g_api->unregister_tick(g_api->ctx, g_tick);
@@ -1341,6 +1397,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     if (host::g_menu)
         host::g_menu->unregister_submenu(host::g_page_handle);
     host::lens::stop();
+    host::g_sony.stop();
     host::smash::stop();
     pause::stop();
     font::stop();

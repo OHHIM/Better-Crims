@@ -1,3 +1,4 @@
+#include "../src/sony_pad.hpp"
 // Connects the mod to the pretend game in tests/mod_checks.luau (Luau), so the checks run the same code as the plugin.
 #include "lua.h"
 #include "lualib.h"
@@ -55,6 +56,8 @@ bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out
             if (a.b == ~0ull) lua_pushstring(L, g_word[a.a].c_str());
             else lua_pushlstring(L, reinterpret_cast<const char*>(&h), 16);
         } else if (t == "buf") {
+            const bool object = std::strstr(name, "TASK_FOLLOW_NAV_MESH_TO_COORD") || std::strstr(name, "PLAY_ENTITY_SCRIPTED_ANIM");
+            if (object && (a.a & 15) != 8) { std::cerr << name << ": the data behind the head isn't on a multiple of 16, the game crashes\n"; std::exit(3); }
             void* b = lua_newbuffer(L, a.size);
             std::memcpy(b, reinterpret_cast<void*>(a.a), a.size);
             lua_pushvalue(L, -1);
@@ -93,6 +96,7 @@ bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out
             const float f = float(lua_tonumber(L, -1));
             std::memcpy(out.r, &f, 4);
         } else if (returns == "b") out.r[0] = lua_toboolean(L, -1);
+        else if (returns == "u32" && lua_type(L, -1) == LUA_TSTRING && !lua_isnumber(L, -1)) out.r[0] = number_of(lua_tostring(L, -1), 0xF0000000); // a name stands for its hash
         else if (!returns.empty()) out.r[0] = static_cast<u32>(static_cast<int64_t>(lua_tonumber(L, -1)));
     }
     lua_settop(L, top);
@@ -119,7 +123,7 @@ bool write(u64 at, const void* from, size_t size)
 {
     uint32_t v = 0;
     std::memcpy(&v, from, std::min<size_t>(size, 4));
-    field({"memory", "write"}); lua_pushnumber(L, static_cast<double>(at)); lua_pushnumber(L, v); lua_pushnumber(L, static_cast<double>(size)); run_lua(3, 0);
+    field({"memory", "write"}); lua_pushnumber(L, static_cast<double>(at)); size == 12 ? lua_pushlstring(L, static_cast<const char*>(from), 12) : lua_pushnumber(L, v); lua_pushnumber(L, static_cast<double>(size)); run_lua(3, 0);
     return true;
 }
 u64 run(u64 at, u64 a, u64 b, u64 c, u64 d)
@@ -149,6 +153,9 @@ bool get(const std::string& key, std::string& value)
 bool get(const std::string& key) { field({"storage", "get"}); lua_pushstring(L, key.c_str()); run_lua(1, 1); const bool yes = lua_isboolean(L, -1) && lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
 void set(const std::string& key, const std::string& value) { field({"storage", "set"}); lua_pushstring(L, key.c_str()); lua_pushstring(L, value.c_str()); run_lua(2, 0); }
 void set(const std::string& key, bool value) { field({"storage", "set"}); lua_pushstring(L, key.c_str()); lua_pushboolean(L, value); run_lua(2, 0); }
+bool save_file(const char*, const std::string& text) { lua_pushstring(L, text.c_str()); lua_setglobal(L, "SAVED_FILE"); return true; }
+bool load_file(const char*, std::string&) { return false; }
+int remove_all(const std::string& start) { lua_getglobal(L, "REMOVE_ALL"); lua_pushstring(L, start.c_str()); lua_call(L, 1, 1); const int n = static_cast<int>(lua_tointeger(L, -1)); lua_pop(L, 1); return n; }
 void remove(const std::string& key) { field({"storage", "remove"}); lua_pushstring(L, key.c_str()); run_lua(1, 0); }
 
 static bool down(const char* what, const char* name) { field({"input", what}); lua_pushstring(L, name); run_lua(1, 1); const bool yes = lua_toboolean(L, -1); lua_pop(L, 1); return yes; }
@@ -157,6 +164,9 @@ bool pad_down(const char* name) { return down("pad_is_down", name); }
 double pad_axis(const char* name) { field({"input", "pad_axis"}); lua_pushstring(L, name); run_lua(1, 1); const double v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
 std::string pad_type() { field({"input", "pad_type"}); run_lua(0, 1); const std::string s = lua_tostring(L, -1); lua_pop(L, 1); return s; }
 std::string pad_about() { return "test"; }
+static std::string g_kept;
+void keep(const std::string& rows) { g_kept = rows; }
+std::string kept() { return g_kept; }
 u32 joaat(const std::string& text) { return static_cast<u32>(number_of(text, 0xF0000000)); }
 bool slowest(std::string& text)
 {
@@ -241,9 +251,34 @@ double hint(const char* picture, const std::string& t, bool disabled, double rig
 }
 } // namespace ui
 
+// The reports of a PlayStation controller, as they come over a cable and over Bluetooth.
+static void check_pads()
+{
+    int n = 0;
+    const auto expect = [&](std::vector<uint8_t> bytes, size_t size, bool dualsense, bool read, uint16_t buttons, int l2, int r2, int ly, const char* what) {
+        bytes.resize(size);
+        sony::Report r;
+        const bool yes = sony::parse(bytes.data(), size, dualsense, r);
+        if (yes != read || (yes && (r.buttons != buttons || r.l2 != l2 || r.r2 != r2 || (r.ly > 20000 ? 1 : r.ly < -20000 ? -1 : 0) != ly))) {
+            std::cerr << "FAILED: pad: " << what << ", buttons " << std::hex << r.buttons << "\n";
+            std::exit(1);
+        }
+        std::cout << "ok  pad: " << what << "\n", n++;
+    };
+    //                 number  sticks           L2   R2  count hat+face  L1..R3
+    expect({0x01, 128, 0, 128, 128, 0, 255, 7, 0x28, 0x80}, 64, true, true, 0x1080, 0, 255, 1, "DualSense by cable: stick up, R2, cross, R3");
+    expect({0x31, 0x10, 128, 255, 128, 128, 200, 0, 7, 0x02, 0x44}, 78, true, true, 0x0048, 200, 0, -1, "DualSense by Bluetooth: stick down, L2, D-pad right, L3");
+    expect({0x01, 128, 128, 128, 128, 0x84, 0x03, 0, 9, 0}, 78, true, true, 0x8302, 9, 0, 0, "DualSense by Bluetooth, short: D-pad down, triangle, L1, R1");
+    expect({0x01, 128, 128, 128, 128, 0x10, 0x20, 0, 0, 0}, 64, false, true, 0x4011, 0, 0, 0, "DualShock 4 by cable: D-pad up, square, options");
+    expect({0x11, 0xC0, 0, 128, 128, 128, 128, 0x48, 0, 0, 0, 77}, 547, false, true, 0x2000, 0, 77, 0, "DualShock 4 by Bluetooth: circle, R2");
+    expect({0x31, 0x10, 128, 128}, 8, true, false, 0, 0, 0, 0, "half a report: not read");
+    expect({0x05, 1, 2, 3}, 64, true, false, 0, 0, 0, 0, "another report: not read");
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) return 2;
+    check_pads();
     std::ifstream in(argv[1], std::ios::binary);
     std::stringstream text; text << in.rdbuf();
     const std::string source = text.str();
@@ -299,7 +334,17 @@ int main(int argc, char** argv)
     });
     give_lua("MOD_START", [](lua_State*) { mod_start(); return 0; });
     give_lua("MOD_TICK", [](lua_State* l) { mod_tick(lua_tonumber(l, 1)); return 0; });
+    give_lua("MOD_ROWS", [](lua_State* l) { // the orders there are, and what is up for them now
+        std::string all;
+        for (const auto& [act, words] : S.rows)
+            all += "|" + words;
+        for (const auto& [act, row] : S.made)
+            all += std::string(row.drawn ? "|drawn:" : "|row:") + BINDS[act].id;
+        lua_pushstring(l, (all + "|").c_str());
+        return 1;
+    });
     give_lua("MOD_DRAW", [](lua_State*) { if (ui::g_draw) ui::g_draw(); return 0; });
+    give_lua("MENU_PRESS", [](lua_State* l) { menu_event(luaL_checkstring(l, 1), lua_isnoneornil(l, 2) || lua_toboolean(l, 2)); return 0; });
     give_lua("MOD_NUMBER", [](lua_State* l) { menu_number_event(lua_tostring(l, 1), static_cast<int>(lua_tonumber(l, 2))); return 0; });
     give_lua("MOD_MENU", [](lua_State* l) { menu_event(lua_tostring(l, 1), lua_toboolean(l, 2)); return 0; });
     give_lua("MOD_UNLOAD", [](lua_State*) { release_look(); return 0; });

@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.12.22 (pre-release)
+
+A test version, for people who want to help with the mod. Things marked "not tested" haven't been seen working in the game yet.
+
+New:
+
+- The Crims page: R2 in your partner's menu opens a page with the orders of this mod. They no longer cover the game's own ones, like Hand Over.
+- Disable security: your partner unlocks the doors on the way, switches off the alarm and takes the tape of the cameras.
+- Take out the guards: in stores without an alarm or a recorder. Your partner joins in when you have shot a guard. They aim for the leg, so the guard lives.
+- Empty the tills: your partner holds the tellers of a bank at gunpoint and puts the money in their bag.
+- The orders are named after what a store has, for example Empty The Tills or Take The Tape.
+- Screwdriver or snap gun, by what the lock takes. Not tested.
+- Debug page: a survey of all stores, and one of their guards.
+- Research notes, a list of 738 places that can be robbed, and CONTRIBUTING.md.
+
+Fixed:
+
+- Buttons work in Tequila, and in other launchers where the mod couldn't see the controller or the keyboard.
+- Darner: PlayStation controllers work.
+- The mod no longer searches gigabytes of memory for the game's font at every start, which caused stutter.
+- First person: the round of R3 while you aim no longer skips a view, and your partner's menu stays in view.
+- Your partner no longer grabs or strangles people who work in a store.
+- Your partner only goes for the guards of the store you are in, not for those next door.
+- People no longer get in your partner's way at an alarm or a recorder. Not tested.
+
+Changed:
+
+- New buttons: Triangle to rob, Circle for the security and Cross for the passenger seat, all on the Crims page. If you chose your own buttons for these before, look at them again.
+
 ## 1.10.0
 
 Includes everything from the 1.9.20-rc.1 test version.

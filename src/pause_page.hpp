@@ -9,14 +9,14 @@ using u32 = uint32_t;
 struct Ink { double r, g, b, a = 1; };
 constexpr Ink TEXT{249, 249, 249}, INK{32, 32, 44}, PINK{253, 172, 220}, EDGE{46, 26, 56}, LINE{255, 255, 255, 0.24}, FAINT{255, 255, 255, 0.5};
 
-enum Kind { HEADER, SWITCH, SLIDER, BUTTON };
+enum Kind { HEADER, SWITCH, SLIDER, BUTTON, ACTION }; // ACTION: does something when you choose it
 struct Row {
     Kind kind = HEADER;
     std::string id, label, about;
     int value = 0, low = 0, high = 1, normal = 0;
     std::string pad = {}, key = {}, normal_pad = {}, normal_key = {}; // BUTTON
     std::vector<std::string> pads = {}; // the ones that work for it, all when empty
-    std::string rival = {}; // the row it can't share one with
+    std::vector<std::string> rivals = {}; // the rows it can't share one with
 };
 struct Tab { std::string name; std::vector<Row> rows; };
 struct Event { std::string id; Kind kind; int value; std::string pad, key; };
@@ -322,10 +322,10 @@ struct Page {
         const bool is_key = !in.key.empty();
         for (Tab& t : tabs)
             for (Row& other : t.rows)
-                if (other.kind == BUTTON && !r.rival.empty() && other.id == r.rival && (is_key ? other.key == in.key : other.pad == in.pad))
+                if (other.kind == BUTTON && std::find(r.rivals.begin(), r.rivals.end(), other.id) != r.rivals.end() && (is_key ? other.key == in.key : other.pad == in.pad))
                     return say("Taken by " + other.label);
         if (!is_key && !r.pads.empty() && std::find(r.pads.begin(), r.pads.end(), in.pad) == r.pads.end())
-            return say(xbox ? "Only LT, RT, LS and RS work here" : "Only L2, R2, L3 and R3 work here");
+            return say(r.pads[0] == "TRIANGLE" ? (xbox ? "Only Y, B, A and X work here" : "Only Triangle, Circle, Cross and Square work here") : xbox ? "Only LT, RT, LS and RS work here" : "Only L2, R2, L3 and R3 work here");
         (is_key ? r.key : r.pad) = is_key ? in.key : in.pad;
         tell(r);
     }
@@ -392,6 +392,8 @@ struct Page {
             set(*r, r->value + (go & LEFT ? -1 : 1));
         if (r->kind == SWITCH && ((fresh & ACCEPT) || (go & fresh & (LEFT | RIGHT))))
             set(*r, !r->value);
+        if (r->kind == ACTION && (fresh & ACCEPT))
+            tell(*r), say("Done when you are back in the game");
         if (r->kind == BUTTON && (fresh & ACCEPT))
             asking = changed = true, asking_free = false, asking_for = 0, note.clear();
         if (fresh & ONE)
@@ -431,6 +433,11 @@ struct Page {
             p.rect(nub - 3.2, mid - 11, 6.4, 22, EDGE), p.rect(nub - 1.8, mid - 9.6, 3.6, 19.2, PINK);
             const std::string number = std::to_string(r.value);
             words(p, "plain", number, 905 - width_of(p, "plain", number, 18, 0.9) / 2, mid - 9, 18, c, 0.9);
+        } else if (r.kind == ACTION) {
+            if (on && !note.empty())
+                words_to(p, "bold", note, right - 26, mid - 9, 18, INK, 0.7);
+            else
+                button(p, "CROSS", xbox, right - 26 - button_width("CROSS", 34) / 2, mid, 34);
         } else {
             if (on && (asking || !note.empty())) {
                 words_to(p, "bold", asking ? "Press any button or key" : note, right - 26, mid - 9, 18, INK, 0.7);
