@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.12.27 (test version)
+
+Seen working in game with 1.12.26: guards, unlocking doors, disabling the security, and your partner next to you after a load.
+
+Changed:
+
+- Every message of the mod is now in the style of the game's prompts, in pink. Where the mod can't draw, it is a subtitle.
+
+Fixed:
+
+- The bar that points to the guard was blinking. It is also full when the shot falls now, not before or after.
+- After a load your partner could stand on your head.
+- If the game or the mod stopped in the middle of an order, your partner reacts to things again the next time.
+
+## 1.12.26 (test version)
+
+The changes haven't been seen working in the game yet, except where kunaiss tested them.
+
+New, by [kunaiss](https://github.com/kunaiss):
+
+- Together after a load: your partner is next to you again when you load a save you made together. It was the plugin Partner Memory. Off until you turn it on.
+- The mod keeps its own log, `crims.log`, and the one of the start before.
+- Small words on the screen when the alarm is off and when the tape is out.
+
+Changed, by kunaiss in [pull request 2](https://github.com/OHHIM/Better-Crims/pull/2):
+
+- Disable security: whichever is closest comes first, the alarm or the recorder. It was always the alarm.
+- Your partner waits less at doors, and looks for the way to the next thing while they work on the first.
+- Garage doors: they stand before the middle, and finish the animation so the door isn't locked again.
+
+Changed:
+
+- Guards: a pink bar like the game's own points to the guard and fills up until the shot. The pink at the side of the screen is gone.
+- Tills: your partner takes the money on the counter first, and only empties a till themselves when nobody else is at it.
+- People in the store no longer interrupt your partner while they rob.
+
+Fixed:
+
+- Your partner no longer uses the snap gun on a bank vault.
+- They walk to the money by themselves. Before, they could stand still for 10 seconds.
+
 ## 1.12.25 (test version)
 
 Includes 1.12.24, which was never released. The changes since then haven't been seen working in the game yet.

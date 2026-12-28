@@ -19,6 +19,7 @@ This is the `dev` branch. It has things that are still being tested. To help, re
 - [Guns](#guns)
 - [Clothes and masks](#clothes-and-masks)
 - [Bags](#bags)
+- [Together after a load](#together-after-a-load)
 - [First person](#first-person)
 - [Settings and buttons](#settings-and-buttons)
 - [Install](#install)
@@ -37,6 +38,7 @@ This is the `dev` branch. It has things that are still being tested. To help, re
 | [Masks](#clothes-and-masks) | You put on a full mask, and your partner adds a hat and glasses to their gaiter or bandana. | Hat and glasses with a gaiter |
 | [Bags in the trunk](#bags) | You stow a stash bag, and your partner stows theirs. | Partner stows bags too |
 | [Full bags](#bags) | Your stash bag is full, and you hand it to your partner without opening a menu. | Hand over full bags |
+| [Together after a load](#together-after-a-load) | You saved with your partner next to you, and they are there again when you load that save. New in this version. | Partner next to you after a load |
 | [First person](#first-person) | First person on foot and while aiming, with a field of view slider. | First person with R3 |
 | [Pause menu page](#settings-and-buttons) | All settings and buttons on a page of their own in the pause menu. | Always there |
 
@@ -61,7 +63,7 @@ In a store, open the [Crims page](#the-crims-page) and press Triangle (Y on Xbox
 
 - They go from case to case, smash the glass and empty each one into their stash bag, until nothing is left.
 - In a store without display cases they empty the tills. In a jewellery store they leave the till alone.
-- In a bank they tell all tellers to empty their tills, and put the money in their bag as it comes. They hurt nobody for it.
+- In a bank they tell all tellers to empty their tills, and put the money in their bag as it comes. They hurt nobody for it. People in the store don't interrupt them.
 - They plan their way through the store, and climb over a counter when that is shorter than walking around it.
 - When their bag is full, they hand it to you and go on. If you have no room, they keep it in their hand and fill another.
 - You can keep your gun out while they work.
@@ -88,12 +90,13 @@ R2 is also the button to shoot, so with a gun in your hand the prompt is only th
 
 In a store with an alarm, a camera recorder or guards, open the [Crims page](#the-crims-page) and press Circle (B on Xbox).
 
-- They go to the alarm panel and switch it off, and take the tape out of the camera recorder.
+- They switch off the alarm panel and take the tape out of the camera recorder, whichever is closest to them first.
 - They have no gun in their hands while they do it.
 - If a guard is near it, they shoot the guard in the leg and go on. The guard lives.
-- In a store without an alarm and a recorder, like most banks, the order is Take Out The Guards. Your partner shoots the nearest guard about a second and a half after a warning, then goes on to the next. The side of the screen that guard is on turns pink, and the pink gets smaller until the shot. Guards who give up are left alone.
-- At a locked door they use a snap gun, or a screwdriver at one that rolls up. You finish the prompt on your screen. They can't open doors that need explosives.
+- In a store without an alarm and a recorder, like most banks, the order is Take Out The Guards. Your partner shoots the nearest guard about a second and a half after a warning, then goes on to the next. A pink bar, like the one the game shows when someone notices you, points to that guard and fills up until the shot. Guards who give up are left alone.
+- At a locked door they use a snap gun, or a screwdriver at one that rolls up. You finish the prompt on your screen. They can't open bank vaults or doors that need explosives.
 - To open one door and nothing else, look at it and press Square (X on Xbox) on the Crims page.
+- Small words near the bottom of the screen tell you when the alarm is off and when the tape is out.
 - To stop them, press the button on the Crims page again.
 
 This is still being tested, see [Good to know](#good-to-know).
@@ -131,6 +134,18 @@ The menu also has a button that changes your partner's outfit right away.
 **Full bags.** Fill your stash bag and you hand it to your partner without opening a menu. Each of you can carry two.
 
 The menu also has two buttons that work right away: hand over your bag, and have your partner stow their bags.
+
+## Together after a load
+
+Every save, autosaves too, remembers if your partner was with you. When you load it, they are next to you again and follow you. If you start in a car, they are in the passenger seat. If you were alone, you stay alone.
+
+- It works for saves you make after you turned it on.
+- It does nothing in missions.
+- While you are together, the game no longer offers Meet Up when you look at your partner.
+- Your saves are not changed. The notes are in `better_crims_saves.ini` in the `plugins` folder.
+- Take Partner Memory out of your `plugins` folder if you have it. Its notes are taken over.
+
+This is made by [kunaiss](https://github.com/kunaiss).
 
 ## First person
 
@@ -183,7 +198,7 @@ You need GTA VI, Xbox build 1.0.2.1, on PC and [VISE](https://github.com/letilav
 
 To update, close the game and replace `better_crims.asi`. Your settings are kept.
 
-To remove the mod, close the game and delete `better_crims.asi` and `better_crims.json` from the `plugins` folder.
+To remove the mod, close the game and delete `better_crims.asi`, `better_crims.json`, `better_crims_saves.ini`, `crims.log` and `crims.old.log` from the `plugins` folder.
 
 ## Good to know
 
@@ -193,8 +208,9 @@ To remove the mod, close the game and delete `better_crims.asi` and `better_crim
 - If you aim near a safehouse in first person, the gun can sit in the wrong place. Third person is fine there.
 - Disable security: if your partner stands still, wait a few seconds. They try again from another spot.
 - I tested it with VODKA and Darner and a PlayStation controller. In Darner the mod reads that controller itself. A player confirmed that the buttons work in Tequila. The button pictures are untested on other controllers.
-- If something goes wrong in a store, press End to show what your partner is doing and send me a picture with your `vise.log`. It is off every time the game starts.
-- No game files are changed. The mod edits a few bytes of two game scripts in memory: one so quick equip puts each gun in the right slot, one so your mask doesn't take off your partner's hat and glasses. Through VISE it also steps in at two places in the game's code: one for the first person field of view, one so your partner always swings at the glass. If the game version is different, it leaves them alone.
+- If something goes wrong in a store, press End to show what your partner is doing and send me a picture with your `crims.log`. It is off every time the game starts.
+- The mod keeps its own log, `crims.log`, in the `plugins` folder. It is new at every start; the one before is `crims.old.log`. After a crash, copy it before you start the game twice.
+- No game files are changed. The mod edits a few bytes of two game scripts in memory: one so quick equip puts each gun in the right slot, one so your mask doesn't take off your partner's hat and glasses. Through VISE it also steps in at four places in the game's code: one for the first person field of view, one so your partner always swings at the glass, and two to see that you save or load. If the game version is different, it leaves them alone.
 
 ## Build it yourself
 
@@ -213,6 +229,7 @@ python run_tests.py path/to/luau
 
 ## Credits
 
+- [kunaiss](https://github.com/kunaiss) made Together after a load, first as the plugin Partner Memory, and the changes to the security order and the log of this mod in [pull request 2](https://github.com/OHHIM/Better-Crims/pull/2).
 - [VISE](https://github.com/letilav0/VISE) (MIT) runs the mod. The files in `vise/` come from it.
 - [Kerosene](https://github.com/ACDevkit/Kerosene) and [Deep Pockets](https://github.com/tv7/DeepPockets) (both MIT) showed how the gun inventory is laid out and what the guns are called.
 - Extended Trunk Outfits by Vausito (MIT) showed how to edit a game script in memory safely.

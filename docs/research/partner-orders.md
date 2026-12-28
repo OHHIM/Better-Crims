@@ -463,3 +463,20 @@ Game 1.0.2.1, VISE 0.9.9. Findings by version, oldest first: later entries corre
   - Seen: 01001CC3 = snap gun, 01000101 = explosives, 010010C3 = the back garage door of a pawn shop, screwdriver.
 - 1.12.24 in game: tellers were never told to empty the tills, 12 s each went into looking for a clear line. Now all of them are told at once, without a line.
 - _TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING with pattern C6EE6B4C did nothing for 0.5 s. The scripts mostly give it 0. Not seen in game yet.
+
+## 1.12.26
+- 1.12.25 in game: tellers empty their tills at once. The snap gun was used on a bank vault: door flags 01000001, no 0x1000 (pick) and no 0x100 (blow open). Only 0x1000 counts now. The handle of a door can be another one by the time they get there, so its sort is kept.
+- Aiming already, TASK_SHOOT_WITH_WEAPON in mode 1 gave no shot in 0.7 s. _TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING with pattern 0 did after 0.27 and 0.83 s. That one comes first now.
+- _STUFF_ROBBERY_ITEM_FOR_PED for the partner ended at once, six times in a row. They walk by themselves to a place with a clear line over the counter. The task is only for the bag.
+- The bar of the game when someone notices you: 434 from the middle of the screen (of 1080 high), 22 degrees long, filled from the middle.
+
+## 1.12.26: together after a load (by kunaiss, from Partner Memory 1.1.2)
+- 0x28B8330 (slot, type): every save of the story starts here. 0x289D6D0 (slot, ?, ?): a load, 0 when it was taken. 0x78CCD78 state and 0x692CF3C result of a save: 1 busy, 0 saved, 2 failed. 0x78B4880: name of the save last used, "SARC0015". Slot 15 is the autosave.
+- While you are apart the game's script keeps your partner frozen, hidden and without collision, in lists by script and reason: record 0x51CCAF0 of the object 0x350170, lists at +0x10, off the list with 0x19D0A70. A script can only take back its own. Its reasons: 268DC584, 994EDFE1, 9B210C12.
+- Meet Up on focus: the list of kinds that aren't offered is at *(0xA9B3E18) + 0x1B04, 16 at most. 0x36D6610 adds one.
+- Changed for this mod: started or switched on while you play, nobody is moved. Without that a hot reload counted as a load.
+
+## 1.12.27
+- 1.12.26 in game: guards, doors, the security and the respawn work. The bar was blinking: it was only drawn on the ten steps a second of the order, not every frame.
+- From the order to shoot to the shot: 0.83, 0.89 and 0.93 s, aiming already. Told a second time: 1.46 and 1.55 s. The bar is timed for 0.85 s.
+- After a load the partner stood 1.8 m from the player for 15 s: on their head. Checked after a load now.

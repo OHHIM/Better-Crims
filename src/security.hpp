@@ -7,7 +7,7 @@
 // Included by better_crims.cpp: it uses what is there for the robbery.
 
 constexpr double GUARD_IN_STORE = 40, GUARD_SHOT = 14, GUARD_BREAK = 0.5; // metres: from you, and from how far your partner shoots; seconds
-constexpr double FIRES_AFTER = 0.5; // seconds from the order to fire to the shot, when all goes well
+constexpr double FIRES_AFTER = 0.25, SHOT_TAKES = 0.85; // from the order to the shot, seen in game: 0.83, 0.89, 0.93 // seconds from the order to fire to the shot, when all goes well
 constexpr double WARN_FIRST = 1.5, WARN_NEXT = 0.9; // seconds from the sign to the shot: the first guard, and once it is loud anyway
 constexpr int SAFE_DOOR = 5, PANEL = 7, RECORDER = 3, CAMERA = 0; // kinds of fixture
 constexpr u32 DOOR_UNLOCK = 0x9C51E8D3, PANEL_OFF = 0xDB47C986, TAPE_OUT = 0x1D86007E; // doorunlock, turnoffalarmpanel, removetape
@@ -22,9 +22,12 @@ constexpr u32 CAN_BE_PICKED = 0x1000, CAN_BE_BLOWN = 0x100, DOOR_BROKEN = 0x2000
 constexpr u64 PANEL_KIND = 0x637C050, RECORDER_KIND = 0x637E340; // what such a fixture starts with
 constexpr double PICKING = 5, HASTY = 3, SECURE_NEAR = 0.9, GUARD_NEAR = 9, GUARD_FROM_THING = 8; // seconds; metres
 constexpr u32 UNARMED = 0x5595784F;
+constexpr double GARAGE = 1.8; // metres: a door this wide is one of a garage
 
 using Spot3 = std::array<float, 4>;
 static bool interacting(Handle partner);
+static void drop_scouting();
+static void scout_on(Handle partner);
 static Handle point(double x, double y, double z)
 {
     Handle h{};
@@ -162,15 +165,18 @@ static int door_sort(Handle prop) // -1: can't be read
     return parts != 0 && peek(parts + 0x50, &about, 8) && about != 0 && peek(about + 0xD, &sort, 1) ? sort : -1;
 }
 enum Tool { NO_TOOL, SNAPS, SCREWS };
-static const char* tool_name(int tool) { return tool == SCREWS ? "screwdriver" : tool == SNAPS ? "snap gun" : "explosives"; }
-static int tool_for(const Securing::Door& d, bool tell)
+static const char* tool_name(int tool) { return tool == SCREWS ? "screwdriver" : tool == SNAPS ? "snap gun" : "not for them"; }
+static Handle door_prop(const Securing::Door& d);
+static int tool_for(Securing::Door& d, bool tell)
 {
     const u32 flags = door_flags(d.id);
-    const int sort = door_sort(d.prop);
+    if (const int now = door_sort(door_prop(d)); now >= 0) // its thing can be a new one by the time they get there
+        d.sort = now;
+    const int sort = d.sort;
     const bool whole = (flags & DOOR_BROKEN) == 0, picks = whole && (flags & CAN_BE_PICKED) != 0;
-    const int tool = picks ? (sort == 17 || sort == 18 ? SCREWS : SNAPS) : whole && (flags & CAN_BE_BLOWN) != 0 ? NO_TOOL : SNAPS; // neither: as it worked before
+    const int tool = picks ? (sort == 17 || sort == 18 ? SCREWS : SNAPS) : flags == 0 ? SNAPS : NO_TOOL; // 0: can't be read. A vault has no lock to pick, nor can it be blown open: 01000001
     if (tell)
-        say(fmt("secure: the lock takes %s %s: door flags %08X, sort %d, the game offers %02X", tool == NO_TOOL ? "only" : "the", tool_name(tool), flags, sort, door_offers(d.lock) & 0xFFFF));
+        say(fmt("secure: the lock takes %s%s: door flags %08X, sort %d, the game offers %02X", tool == NO_TOOL ? "" : "the ", tool == NO_TOOL ? (flags & CAN_BE_BLOWN ? "only explosives" : "nothing they have") : tool_name(tool), flags, sort, door_offers(d.lock) & 0xFFFF));
     return tool;
 }
 
@@ -197,10 +203,12 @@ static void find_doors(Securing& s, const Spot3& at, const Spot3& here)
         if (d.id == 0)
             continue;
         Buf<16> low, high;
-        call("MISC::GET_MODEL_DIMENSIONS", "u32,buf,buf->", {call("ENTITY::GET_ENTITY_MODEL", "h->u32", {prop}).u(), low, high});
+        const u64 model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", {prop}).q(); // all 64 bits: with half of them every door was 0 m wide
+        call("MISC::GET_MODEL_DIMENSIONS", "u64,buf,buf->", {model, low, high});
         float a[3], b[3];
         std::memcpy(a, low.d, 12), std::memcpy(b, high.d, 12);
         d.wide = std::abs(b[0]) > std::abs(a[0]) ? b[0] : a[0]; // the hinges are at 0
+        d.size = std::max(std::abs(double(b[0]) - a[0]), std::abs(double(b[1]) - a[1]));
         if (std::abs(d.wide) < 0.4 || std::abs(d.wide) > 2.5)
             d.wide = 1;
         const auto world = [&](double x, double y) {
@@ -209,9 +217,12 @@ static void find_doors(Securing& s, const Spot3& at, const Spot3& here)
             std::memcpy(out.data(), r.r, 12);
             return out;
         };
-        d.middle = world(d.wide * 0.5, 0), d.lock = world(d.wide * 0.9, 0);
-        d.sides[0] = world(d.wide * 0.8, 0.75), d.sides[1] = world(d.wide * 0.8, -0.75);
-        d.front[0] = world(d.wide * 0.5, 1.1), d.front[1] = world(d.wide * 0.5, -1.1);
+        // A garage door has no side with a lock: they stand before its middle, wherever its zero is.
+        const bool garage = d.size > GARAGE && std::abs(double(b[0]) - a[0]) > GARAGE;
+        const double middle = garage ? (double(a[0]) + b[0]) / 2 : d.wide * 0.5, lock = garage ? middle : d.wide * 0.9, stand = garage ? middle : d.wide * 0.8;
+        d.middle = world(middle, 0), d.lock = world(lock, 0);
+        d.sides[0] = world(stand, 0.75), d.sides[1] = world(stand, -0.75);
+        d.front[0] = world(middle, 1.1), d.front[1] = world(middle, -1.1);
         d.open = open_by(d.id), d.locked = is_locked(d.id), d.tool = d.locked ? tool_for(d, false) : NO_TOOL, d.failed = s.shut.count(d.id) != 0 || (d.locked && d.tool == NO_TOOL);
         s.doors.push_back(d);
     }
@@ -386,15 +397,16 @@ static void find_stands(Securing& s, Handle partner)
 }
 
 // To a point in sight. Without a time: when that is over, the game puts them there (seen in game: through doors and walls).
-static void walk_leg(Handle partner, const Spot3& to)
+static void walk_straight(Handle partner, const Spot3& to, bool fast)
 {
     Buf<0x50> way;
-    const float speed = S.securing->rush ? 3.0F : 2.0F, near = 0.25F, heading = 40000;
+    const float speed = fast ? 3.0F : 2.0F, near = 0.25F, heading = 40000;
     const int time = -1;
     std::memcpy(way.d, to.data(), 12);
     std::memcpy(way.d + 0x10, &speed, 4), std::memcpy(way.d + 0x14, &time, 4), std::memcpy(way.d + 0x1C, &near, 4), std::memcpy(way.d + 0x20, &heading, 4);
     call("TASK::TASK_GO_STRAIGHT_TO_COORD", "h,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64->", {partner, way.q(0), way.q(8), way.q(0x10), way.q(0x18), way.q(0x20), way.q(0x28), way.q(0x30), way.q(0x38), way.q(0x40), way.q(0x48)});
 }
+static void walk_leg(Handle partner, const Spot3& to) { walk_straight(partner, to, S.securing->rush); }
 
 // On the same floor? They are measured at the hips, a metre over it, and a point of the way on it.
 static bool same_floor(const Spot3& hips, const Spot3& floor) { return std::abs(double(hips[2]) - 1 - floor[2]) < 1.3; }
@@ -421,10 +433,11 @@ static int arrived(Handle partner, double near, double nearly)
             say(fmt("secure: stopped %.1f m before it, the game has no way any more (%d)", way, answer));
             return -1;
         }
+    const auto close_enough = [&] { return way < nearly && level && (s.step == Securing::TO_DOOR || !s.sighted || sees(partner, {here[0], here[1], here[2] - 1, 0}, s.at)); };
+    if (S.clock - s.idle > 0.4 && close_enough()) // they stop a bit before it: no need to wait for more (seen in game: 2.5 seconds at each door)
+        return 1;
     if (S.clock - s.idle < 2.5) // a gun goes away first, and they turn round
         return S.clock - s.since > 90 ? -1 : 0;
-    if (way < nearly && level && (s.step == Securing::TO_DOOR || !s.sighted || sees(partner, {here[0], here[1], here[2] - 1, 0}, s.at)))
-        return 1;
     s.idle = S.clock, s.walk_try++;
     if (s.walk_try == 1) {
         say(fmt("secure: they stand still %.1f m before it, asked again (the game's route: %d)", way, call("TASK::GET_NAVMESH_ROUTE_RESULT", "h->i32", {partner}).i()));
@@ -789,28 +802,23 @@ static std::string side_of_place(const Spot3& at)
     return std::fabs(off) < 35 ? "in front of you" : std::fabs(off) > 135 ? "behind you" : off < 0 ? "on your left" : "on your right";
 }
 static std::string side_of(Handle someone) { return side_of_place(place_of(someone)); }
-// Pink at the side of the screen that guard is on, from top to bottom, or at the bottom when they are behind you. It begins wide and draws in
-// until your partner fires: left is how much of that time there still is, 1 to 0. A guard you can see has it on them.
-static void point_out(Handle guard, double left)
+// Where that guard is, for the bar on the screen.
+static void point_out(const Spot3& at, double fill, double strength = 1) { S.alert = State::Alert{turn_from_camera(at), std::clamp(fill, 0.0, 1.0), strength}; }
+
+static void go_through(Handle partner);
+// After a guard: on through the door they were in, or else from where they are now.
+static void back_to_it(Handle partner, const std::string& why)
 {
-    if (!exists(guard))
-        return;
-    const Spot3 at = place_of(guard);
-    const double strength = 0.92;
-    float x = 0, y = 0;
-    if (on_screen(at.data(), x, y)) {
-        const double way = std::max(flat(at, place_of(player_ped())), 2.0);
-        S.glow = State::Glow{0, x, y, std::clamp(500 / way, 60.0, 160.0) * (1 + 1.6 * left), strength};
-        return;
-    }
-    const double off = turn_from_camera(at);
-    const int side = std::fabs(off) > 140 ? 3 : off < 0 ? 1 : 2;
-    S.glow = State::Glow{side, 0, 0, (side == 3 ? 0.08 : 0.05) + 0.33 * left, strength};
+    secure_step(Securing::PLAN, why);
+    if (std::exchange(S.securing->in_door, false))
+        go_through(partner);
 }
 
 static void face_guard(Handle partner, Handle guard)
 {
     Securing& s = *S.securing;
+    const bool open = s.step == Securing::PICK && s.told != NEVER && !is_locked(s.doors[s.door].id); // the lock is done, the door is next
+    s.in_door = s.step == Securing::THROUGH || open, s.opened += open ? 1 : 0;
     drop_secure_path();
     s.guard = guard;
     const u32 gun = s.gun;
@@ -823,12 +831,25 @@ static void face_guard(Handle partner, Handle guard)
     allow_guns(partner, true), s.calm = false; // until it is over
     call("PED::_CLEAR_PED_COMBAT_STANCE", "h->", {partner});
     secure_step(Securing::GUARD, "about to shoot a guard, " + side_of(guard));
-    s.shooting = Securing::WARN, s.shoot_from = S.clock, s.drawn = s.pressed_on = false, s.shot_at = s.aim_from = NEVER;
+    s.shooting = Securing::WARN, s.shoot_from = S.clock, s.drawn = s.pressed_on = false, s.shot_at = s.aim_from = NEVER, s.filled = 0, s.aimed_twice = s.aims = false, s.bar_at = NEVER, s.sign_from = S.clock, s.full_at = S.clock + WARN_FIRST - FIRES_AFTER + SHOT_TAKES;
     if (s.wounded.empty())
         show(fmt("%s is about to shoot the guard %s", player_is() == JASON ? "Lucia" : "Jason", side_of(guard).c_str()));
     turn_to(partner, place_of(guard));
     if (!call("WEAPON::IS_PED_ARMED", "h,i32->b", {partner, 4}).yes()) // off their back, with the animation for it
         call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, gun, false, 0, false, false, 4});
+}
+
+// The bar, every frame: what they do is only looked at ten times a second, and with the bar drawn just then it was seen blinking (in game).
+// It is full when the shot falls. Until that is seen it waits a little before the end, and longer before it while they don't aim yet.
+static void draw_bar()
+{
+    Securing& s = *S.securing;
+    if (s.step != Securing::GUARD || !s.guard || !exists(*s.guard))
+        return;
+    const double whole = std::max(s.full_at - s.sign_from, 0.1), gone = S.clock - s.sign_from, dt = s.bar_at == NEVER ? 0 : S.clock - s.bar_at;
+    const double to = std::min(gone / whole, s.shot_at != NEVER ? 1 : s.aims ? 0.96 : 0.85);
+    s.bar_at = S.clock, s.filled = std::max(s.filled, std::min(to, s.filled + dt * 2)); // never back, never a jump
+    point_out(place_of(*s.guard), s.filled);
 }
 
 // The guard is as before, and not shot at.
@@ -840,7 +861,7 @@ static void let_off(Handle partner, Handle guard, bool for_good, const std::stri
     if (for_good)
         s.wounded.insert(guard.lo ^ guard.hi), s.unreached++;
     s.guard.reset();
-    secure_step(Securing::PLAN, why);
+    back_to_it(partner, why);
 }
 
 static void wound(Handle partner)
@@ -849,7 +870,7 @@ static void wound(Handle partner)
     const Handle guard = *s.guard;
     if (!exists(guard)) {
         s.guard.reset();
-        return secure_step(Securing::PLAN, "the guard is gone, on with it");
+        return back_to_it(partner, "the guard is gone, on with it");
     }
     if (s.shot_at == NEVER && gave_up(guard)) {
         say("secure: that guard gave up, no shot");
@@ -857,12 +878,11 @@ static void wound(Handle partner)
     }
     const double since = S.clock - s.shoot_from;
     const bool armed = call("WEAPON::IS_PED_ARMED", "h,i32->b", {partner, 4}).yes();
-    if (s.shooting == Securing::WARN)
-        s.sign_from = s.shoot_from, s.sign_till = s.shoot_from + (s.wounded.empty() ? WARN_FIRST : WARN_NEXT);
-    point_out(guard, std::clamp((s.sign_till - S.clock) / std::max(s.sign_till - s.sign_from, 0.1), 0.0, 1.0));
     if (s.shooting == Securing::WARN) { // the sign for you, and meanwhile the gun comes out and they aim
         const double wait = s.wounded.empty() ? WARN_FIRST : WARN_NEXT;
-        s.doing = fmt("about to shoot a guard %s, in %.1f seconds", side_of(guard).c_str(), std::max(0.0, wait - since));
+        const bool aims = s.aim_from != NEVER && call("PED::_IS_PED_AIMING", "h->b", {partner}).yes();
+        s.aims = aims, s.full_at = s.shoot_from + wait - FIRES_AFTER + SHOT_TAKES;
+        s.doing = fmt("about to shoot a guard %s, the bar is %.0f%% full, aiming: %s", side_of(guard).c_str(), s.filled * 100, tf(aims));
         if (!armed && !s.drawn && since > std::min(1.0, wait)) { // it takes too long: straight into their hands
             s.drawn = true, say("secure: the gun doesn't come out, put in their hands");
             call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, s.gun, true, 0, false, false, 4});
@@ -872,22 +892,34 @@ static void wound(Handle partner)
             call("PED::REGISTER_TARGET", "h,h,b->", {partner, guard, true});
             aim_at(partner, guard, false);
         }
-        if (since < wait - FIRES_AFTER || (s.aim_from == NEVER ? since < 3 : S.clock - s.aim_from < 0.3))
+        if (!aims && !s.aimed_twice && s.aim_from != NEVER && S.clock - s.aim_from > 0.9) {
+            s.aimed_twice = true, say("secure: they don't aim yet, told once more");
+            aim_at(partner, guard, false);
+        }
+        if (s.aim_from == NEVER ? since < 3 : since < wait - FIRES_AFTER || (!aims && S.clock - s.aim_from < 1.8))
             return;
         if (s.aim_from == NEVER)
             return say("secure: no gun in their hands"), let_off(partner, guard, true, "that guard is left alone");
         s.shooting = Securing::FIRE, s.shoot_from = S.clock, s.doing = "shooting at the guard";
-        say(fmt("secure: told to fire, aiming already: %s", tf(call("PED::_IS_PED_AIMING", "h->b", {partner}).yes())));
-        aim_at(partner, guard, true);
+        say(fmt("secure: told to fire after %.2f seconds, aiming already: %s", since, tf(aims)));
+        if (aims) // they stay in their aim and pull the trigger; a new order to shoot would have them aim all over again (seen in game)
+            call("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", {partner, guard, 1500, 0u, false});
+        else
+            aim_at(partner, guard, true);
         return;
     }
     // The first shot is the one: seen as it goes off, or by the time since then.
     if (s.shot_at == NEVER && (call("PED::IS_PED_SHOOTING", "h->b", {partner}).yes() || (since > 0.05 && call("PED::TIME_SINCE_PED_LAST_SHOT", "h->f32", {partner}).f() < since)))
         s.shot_at = S.clock, say(fmt("secure: a shot of their own after %.2f seconds%s", since, s.shooting == Securing::FIGHT ? ", in a fight" : s.pressed_on ? ", told twice" : ""));
     if (s.shot_at == NEVER) {
-        if (s.shooting == Securing::FIRE && !s.pressed_on && since > 0.7 && call("PED::_IS_PED_AIMING", "h->b", {partner}).yes()) // as the scripts press someone who aims already (f_1b290)
-            s.pressed_on = true, call("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", {partner, guard, 1500, 0u, false});
-        if (s.shooting == Securing::FIRE && since > 1.6) { // the way anyone in the game fights: they can't be killed by it
+        if (s.shooting == Securing::FIRE && !s.pressed_on && since > 1) { // the first took up to 0.83 seconds in game
+            s.pressed_on = true;
+            if (call("PED::_IS_PED_AIMING", "h->b", {partner}).yes())
+                call("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", {partner, guard, 1500, 0u, false});
+            else
+                aim_at(partner, guard, true);
+        }
+        if (s.shooting == Securing::FIRE && since > 2) { // the way anyone in the game fights: they can't be killed by it
             s.shooting = Securing::FIGHT, s.shoot_from = S.clock, s.doing = "taking on the guard";
             say("secure: no shot came, taking on the guard as in a fight");
             call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
@@ -909,8 +941,9 @@ static void wound(Handle partner)
     call("PED::_SET_PED_BLEEDOUT_TIME", "h,f32->", {guard, 1000.0});
     s.wounded.insert(guard.lo ^ guard.hi), S.put_down.insert(guard.lo ^ guard.hi), s.breather = S.clock + GUARD_BREAK;
     say(fmt("secure: guard shot, dead: %s", tf(!alive(guard))));
+    S.fading = State::Fading{place_of(guard), S.clock};
     s.guard.reset();
-    secure_step(Securing::PLAN, "the guard is down, back to the security");
+    back_to_it(partner, "the guard is down, back to the security");
 }
 
 static void give_up(const char* why)
@@ -931,18 +964,34 @@ static void next_try(Handle partner)
         go_there(partner, s.tries[s.trying].to);
 }
 
-// The alarm first, however far, and of two the nearest.
+// How far a thing is from someone. Another floor counts for more, as the stairs are a detour: places are measured at the hips, and those
+// of the things are on the floor or on the wall, so the first metre and a half is the same floor.
+static double how_near(const Spot3& at, const Spot3& here) { return flat(at, here) + std::max(0.0, std::abs(double(at[2]) - here[2]) - 1.5) * 3; }
+
+// What is nearest to them comes first, an alarm or a recorder. A locked door is only done when it is in the way of that.
 static void pick_thing(Securing& s, const Spot3& here)
 {
-    double nearest = 1000;
+    double nearest = 0;
     for (const Thing& t : security_left(s.site)) {
         Spot3 at{};
         if (s.skipped.count(t) || !fixture_place(s.site, t, at))
             continue;
-        const bool panel = t.first == PANEL, had = s.now && s.now->first == PANEL;
-        if (!s.now || (panel && !had) || (panel == had && flat(at, here) < nearest))
-            nearest = flat(at, here), s.now = t, s.at = at;
+        if (const double way = how_near(at, here); !s.now || way < nearest)
+            nearest = way, s.now = t, s.at = at;
     }
+}
+
+// Behind a door something else can be nearer than what they came for. Each is put off only once, so they never go back and forth.
+static void pick_again(Securing& s, const Spot3& here)
+{
+    s.look_again = false;
+    Securing other;
+    other.site = s.site, other.skipped = s.skipped;
+    pick_thing(other, here);
+    if (!other.now || other.now == s.now || s.put_off.count(*other.now) || how_near(other.at, here) + 0.5 > how_near(s.at, here))
+        return;
+    say(fmt("secure: the %s is nearer now, %.1f m, the %s comes later, %.1f m", secure_name(*other.now).c_str(), how_near(other.at, here), secure_name(*s.now).c_str(), how_near(s.at, here)));
+    s.put_off.insert(*s.now), s.now.reset();
 }
 
 // Where to try, the likeliest first, as every place without a way costs up to a second. Which doors belong to the room of the thing is
@@ -1006,6 +1055,12 @@ static void list_tries(Handle partner, const Spot3& here)
         }
         seen_from = next;
     }
+    if (s.inside) { // of the doors that lead there, one they can see from where they are: the shortest way by it
+        const Spot3 feet = {here[0], here[1], here[2] - 1, 0};
+        const auto by = [&](const Securing::Try& t) { return t.door >= 0 && t.leads && same_room(feet, s.doors[t.door].front[t.side]) ? flat(here, t.to) + flat(t.to, s.at) : 1000.0; };
+        const auto first = std::find_if(s.tries.begin(), s.tries.end(), [](const auto& t) { return t.door >= 0; });
+        std::stable_sort(first, s.tries.end(), [&](const auto& a, const auto& b) { return by(a) < by(b); });
+    }
     for (const Near& n : near)
         if (!n.placed)
             add(n, flat(n.sides[0], here) < flat(n.sides[1], here) ? 0 : 1);
@@ -1034,8 +1089,13 @@ static const Scouting::Way* shortest_way(const Scouting& k, const Spot3& here)
 static void use_known(Securing& s, const Spot3& here)
 {
     std::string why = "nothing known yet";
-    if (S.scouting && S.scouting->site == s.site && S.scouting->with.now == s.now) {
-        const Scouting& k = *S.scouting;
+    const auto knows = [&](const std::optional<Scouting>& k) { return k && k->site == s.site && k->with.now == s.now && !k->with.tries.empty(); };
+    const Scouting* const known = knows(S.scouting) ? &*S.scouting : knows(S.scouted) ? &*S.scouted : nullptr;
+    // Seen in game: past the first door they were sent off to two doors that could only be reached from outside.
+    if (known && s.inside && (flat(known->asked_from, here) > 4 || std::abs(double(known->asked_from[2]) - here[2]) > 1.5))
+        why = "what is known is from outside";
+    else if (known) {
+        const Scouting& k = *known;
         std::stable_partition(s.tries.begin(), s.tries.end(), [&](const auto& t) { return std::none_of(k.none.begin(), k.none.end(), [&](const Spot3& p) { return flat(p, t.to) < 0.3; }); });
         why = fmt("%d places without a way", static_cast<int>(k.none.size()));
         if (const auto* way = shortest_way(k, here)) {
@@ -1057,12 +1117,17 @@ static void plan(Handle my_ped, Handle partner)
     if (s.wait_till != NEVER && S.clock < s.wait_till)
         return;
     s.wait_till = NEVER;
+    drop_scouting(); // one question at a time
+    if (s.now && s.look_again)
+        pick_again(s, here);
     if (!s.now) {
+        s.look_again = false;
         pick_thing(s, here);
         if (!s.now) {
             const bool cameras = call("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "u32,i32->i32", {s.site, CAMERA}).i() > 0;
             const std::string done = s.panels && s.tapes ? "Alarm off and camera footage gone" : s.panels ? (cameras && s.skipped.empty() ? "Alarm off. The cameras here have no recorder" : "Alarm off") : s.tapes ? "Camera footage gone" : "They can't get to the security here";
-            show(done);
+            if (!s.panels && !s.tapes) // what went well is said when it happens
+                show(done);
             return end_securing(done);
         }
         find_doors(s, s.at, here);
@@ -1146,6 +1211,9 @@ static void fetch_route(Handle partner)
     s.path = -1, S.way_points = s.route;
 }
 
+static void push_door(const Securing::Door& d, const Spot3& from) { call("OBJECT::_SET_DOOR_RATIO_AWAY_FROM_POSITION", "u64,f32,b,v3,i32->", {d.id, 1.0, false, point(from), 2}); }
+static void unlock_door(const Securing::Door& d) { call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", {d.id, true, 1, 0, 0}); }
+
 // Open it away from them and walk through, in a straight line: the game's ways end at it.
 static void go_through(Handle partner)
 {
@@ -1154,7 +1222,8 @@ static void go_through(Handle partner)
     const Spot3 here = place_of(partner);
     secure_step(Securing::THROUGH, "going through the door");
     if (open_by(d.id) < 0.7)
-        call("OBJECT::_SET_DOOR_RATIO_AWAY_FROM_POSITION", "u64,f32,b,v3,i32->", {d.id, 1.0, false, point(here), 2});
+        push_door(d, here);
+    s.next_push = S.clock + 0.5, s.sent_on = false;
     s.goal = d.front[1 - s.side], s.goal[2] = here[2] - 1;
     s.route.clear(), s.route_asked = true, S.way_points.clear();
     walk_leg(partner, s.goal);
@@ -1166,14 +1235,38 @@ static void walk_through(Handle partner)
     const Spot3 here = place_of(partner);
     const double to_there = flat(here, d.front[1 - s.side]), to_here = flat(here, d.front[s.side]);
     s.far = to_there;
-    if (to_there > 0.5 && S.clock - s.since < 5)
-        return;
+    if (to_there > 0.5 && S.clock - s.since < 5) {
+        const double open = open_by(d.id);
+        if (open > 0.5) { // nothing in the way: when they stand still, sent on once more, and then looked at again from here
+            if (call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() > 0.3 || s.idle == NEVER)
+                s.idle = S.clock;
+            if (S.clock - s.idle < 0.6)
+                return;
+            if (!s.sent_on) {
+                s.sent_on = true, s.idle = S.clock;
+                say(fmt("secure: they stand in the open door, %.1f m to go, sent on", to_there));
+                return walk_leg(partner, s.goal);
+            }
+        } else {
+            if (S.clock < s.next_push || (open > 0.1 && !is_locked(d.id)) || to_there + 0.3 < to_here)
+                return;
+            // Still shut: seen in game, a door that was locked again right after they had opened the lock. They stood before it for 5 seconds.
+            s.next_push = S.clock + 0.5;
+            const bool again = is_locked(d.id);
+            say(fmt("secure: the door is still shut, open %.2f%s, once more", open_by(d.id), again ? ", and locked again" : ""));
+            if (again)
+                unlock_door(d);
+            if (!is_locked(d.id))
+                push_door(d, here), walk_leg(partner, s.goal);
+            return;
+        }
+    }
     const bool past = to_there + 0.3 < to_here;
     s.used[d.id]++;
     if (past)
-        s.short_way = false, s.bad_sides.clear(); // seen from the other side
+        s.short_way = false, s.look_again = s.inside = true, s.bad_sides.clear(); // seen from the other side
     say(fmt("secure: %s the door after %.1f seconds, open %.2f", past ? "through" : "not through", S.clock - s.since, open_by(d.id)));
-    if (!past && s.used[d.id] >= 2)
+    if (!past && open_by(d.id) < 0.5 && s.used[d.id] >= 2)
         d.failed = true, s.shut.insert(d.id);
     secure_step(Securing::PLAN, past ? "through the door, going on" : "not through the door, once more");
 }
@@ -1240,8 +1333,9 @@ static void order_unlock(Handle my_ped, Handle partner)
     if (!door)
         return show("No locked door near you");
     if (door->tool == NO_TOOL) {
-        tool_for(*door, true);
-        return show("That door only opens with explosives");
+        Securing::Door d = *door;
+        tool_for(d, true);
+        return show(door_flags(d.id) & CAN_BE_BLOWN ? "That door only opens with explosives" : "That door has no lock to pick");
     }
     if (S.robbing)
         end_robbing("a door first");
@@ -1277,10 +1371,10 @@ static void pick(Handle partner)
         if (is_locked(d.id) && !s.forced) {
             s.forced = true, s.told = S.clock;
             say("secure: the store's own lock event wasn't enough, the door itself is unlocked");
-            call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", {d.id, true, 1, 0, 0});
+            unlock_door(d);
             return;
         }
-        if (S.clock - s.told < 0.6)
+        if (S.clock - s.told < (is_locked(d.id) ? 0.6 : 0.2))
             return;
         d.locked = d.failed = is_locked(d.id);
         if (d.failed)
@@ -1313,7 +1407,10 @@ static void pick(Handle partner)
         }
     }
     s.doing = moves && s.own ? std::string("at the lock with the ") + tool_name(d.tool) + ": finish the prompt on your screen" : s.begun == NEVER ? std::string("at the door, taking the ") + tool_name(d.tool) : fmt("%s in the lock, %.0f of %.0f seconds", tool_name(d.tool), S.clock - s.begun, picking);
-    if (!moves || (s.own ? s.done_at == NEVER || S.clock - s.done_at < 0.4 : S.clock - s.begun < picking))
+    // When the lock is open they finish what they are seen doing: broken off, the door was locked again (seen in game). With the snap gun
+    // they stay at it by themselves, so that isn't waited for long.
+    const auto finishing = [&] { return interacting(partner) && S.clock - s.done_at < (screws ? 3 : 1.2); };
+    if (!moves || (s.own ? s.done_at == NEVER || S.clock - s.done_at < 0.4 || finishing() : S.clock - s.begun < picking))
         return;
     int which = -1;
     double nearest = 2;
@@ -1339,6 +1436,7 @@ static void switch_off(Handle partner)
         (s.now->first == PANEL ? s.panels : s.tapes)++;
         say(fmt("secure: the %s is off, state %d", secure_name(*s.now).c_str(), f.state));
         const bool panel = s.now->first == PANEL;
+        show(panel ? "Alarm off" : "Camera footage gone");
         s.now.reset();
         return secure_step(Securing::PLAN, panel ? "alarm off, what else is there" : "tape out, what else is there");
     }
@@ -1469,6 +1567,25 @@ static void let_them_back(Securing& s) // they react to things again
     s.sent.clear();
 }
 
+// While their hands are at one thing, the way to the next is looked for, from where they stand. So they go there at once.
+static void look_ahead(Handle partner)
+{
+    Securing& s = *S.securing;
+    if (S.broken["scout"] || !s.now)
+        return;
+    if (!S.scouting || S.scouting->besides != s.now) {
+        Securing next;
+        next.site = s.site, next.skipped = s.skipped, next.skipped.insert(*s.now);
+        pick_thing(next, place_of(partner));
+        if (!next.now)
+            return;
+        drop_scouting();
+        S.scouting.emplace();
+        S.scouting->site = s.site, S.scouting->besides = s.now, S.scouting->from = S.clock;
+    }
+    scout_on(partner);
+}
+
 static void follow_securing(Handle my_ped, Handle partner)
 {
     Securing& s = *S.securing;
@@ -1553,7 +1670,7 @@ static void follow_securing(Handle my_ped, Handle partner)
             d.tool = tool_for(d, true);
             if (d.tool == NO_TOOL) { // that isn't for them
                 d.failed = true, s.shut.insert(d.id), s.other_side = true;
-                return secure_step(Securing::PLAN, "that door takes explosives, another way");
+                return secure_step(Securing::PLAN, "that door isn't for them, another way");
             }
             secure_step(Securing::PICK, std::string("at the door, taking the ") + tool_name(d.tool));
             turn_to(partner, s.doors[s.door].lock);
@@ -1568,8 +1685,10 @@ static void follow_securing(Handle my_ped, Handle partner)
         return pick(partner);
     if (s.step == Securing::THROUGH)
         return walk_through(partner);
-    if (s.step == Securing::OFF)
+    if (s.step == Securing::OFF) {
+        look_ahead(partner);
         return switch_off(partner);
+    }
 }
 
 // Told to hurry, or not to any more: on their way at once at the new speed.
@@ -1666,7 +1785,11 @@ static void sync_secure()
     S.secure_down = down;
     const bool door_down = is_down(UNLOCK), door_pressed = door_down && !S.unlock_down;
     S.unlock_down = door_down;
-    S.glow.reset();
+    S.alert.reset();
+    if (S.fading && (S.clock - S.fading->from > 0.4 || S.clock < S.fading->from))
+        S.fading.reset();
+    if (S.fading)
+        point_out(S.fading->at, 1, 1 - (S.clock - S.fading->from) / 0.4);
     if (S.broken["secure"]) {
         S.rows.erase(SECURE), S.rows.erase(UNLOCK);
         if (S.securing) { // never leave them or a guard as they are now
@@ -1735,6 +1858,8 @@ static void sync_secure()
         S.securing->next = S.clock + 0.1;
         follow_securing(my_ped, partner);
     }
+    if (S.securing && !in_cutscene())
+        draw_bar();
 }
 
 // For the debug view: what they are doing, what is left, the doors and where they walk.
@@ -1798,7 +1923,7 @@ static void clear_routes()
     show(S.scouting ? "Routes cleared, looking again" : "No store near");
     say("scout: cleared from the menu");
     drop_scouting();
-    S.scouting.reset(); // found again within a second, when you are still there
+    S.scouting.reset(), S.scouted.reset(); // found again within a second, when you are still there
     S.next_route_words = 0;
 }
 
@@ -1823,10 +1948,14 @@ static void sync_scouting()
 {
     S.part = "scout";
     sync_route_words();
+    if (S.securing && S.securing->step == Securing::OFF && S.scouting && S.scouting->besides == S.securing->now)
+        return; // that one looks ahead
     if (S.broken["scout"] || !S.on["secure"] || S.broken["secure"] || S.securing || S.robbing || host::mission() || in_cutscene() || swapping()) {
         drop_scouting();
         return;
     }
+    if (S.scouting && S.scouting->besides)
+        drop_scouting(), S.scouting.reset();
     static double next = 0; // looking for a store
     const Handle my_ped = player_ped(), partner = partner_now();
     if (!alive(my_ped) || !alive(partner) || partner == my_ped)
@@ -1838,13 +1967,23 @@ static void sync_scouting()
         if (site != 0 && (!S.scouting || S.scouting->site != site)) {
             drop_scouting();
             S.scouting.emplace();
+            if (S.scouted && S.scouted->site != site)
+                S.scouted.reset();
             S.scouting->site = S.scouting->with.site = site, S.scouting->from = S.clock;
         }
     }
-    if (!S.scouting || S.clock < S.scouting->next || in_vehicle(partner))
+    if (S.scouting && !in_vehicle(partner))
+        scout_on(partner);
+}
+
+static void scout_on(Handle partner)
+{
+    if (S.clock < S.scouting->next)
         return;
     Scouting& k = *S.scouting;
     const Spot3 here = place_of(partner);
+    if (k.over && k.besides)
+        return;
     if (k.over) { // your partner walked on, or what was looked for is off: once more
         if (k.with.tries.empty() || S.clock < k.look_again)
             return;
@@ -1852,8 +1991,10 @@ static void sync_scouting()
         Securing now;
         now.site = k.site;
         pick_thing(now, here);
-        if (now.now != k.with.now) {
-            S.scouting.reset();
+        if (now.now != k.with.now) { // something else is the nearest now. What is known of this one is kept: it can turn again
+            std::swap(S.scouting, S.scouted);
+            if (S.scouting && (S.scouting->site != S.scouted->site || S.scouting->with.now != now.now))
+                S.scouting.reset();
             return;
         }
         if (flat(here, k.asked_from) < 6)
@@ -1871,6 +2012,10 @@ static void sync_scouting()
         }
         k.with = Securing{};
         k.with.site = k.site;
+        if (k.besides) {
+            k.with.skipped = S.securing->skipped, k.with.shut = S.securing->shut, k.with.inside = true;
+            k.with.skipped.insert(*k.besides);
+        }
         pick_thing(k.with, here);
         if (!k.with.now) {
             k.over = true, k.words = "no alarm or recorder here";
@@ -1878,14 +2023,14 @@ static void sync_scouting()
         }
         if (flat(k.with.at, here) > 60)
             return;
-        S.securing = std::move(k.with); // these work on the order there is
+        std::optional<Securing> order = std::exchange(S.securing, std::move(k.with)); // these work on the order there is
         find_doors(*S.securing, S.securing->at, here);
         find_stands(*S.securing, partner);
         const bool loaded = S.securing->sighted && !S.securing->doors.empty();
         if (loaded)
             list_tries(partner, here);
         k.with = std::move(*S.securing);
-        S.securing.reset();
+        S.securing = std::move(order);
         if (!loaded)
             k.with.tries.clear();
         else {

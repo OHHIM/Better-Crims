@@ -168,12 +168,14 @@ std::vector<page::Event> page_events();
 void swings_for(u64 ped, u32 action); // ped 0: nobody
 Swings swings();
 int launcher_fov(std::string& where);
+std::string together(); // what the memory of your partner does (partner_memory.hpp)
 void menu_poll();
 } // namespace host
 
 // Drawing, in units of a screen that is 1080 high.
 namespace ui {
 bool ready();
+void banner(const std::string& text, double y, const Color& c); // like the words of a hint, in the middle
 bool tick(double dt, void (*draw)());
 double width();
 void rect(double x, double y, double w, double h, const Color& c, double turn = NO_TURN);
@@ -188,7 +190,7 @@ void plain(const std::string& text, double left, double top, double size, const 
 void label(const std::string& text, double left, double top, double size); // like the words of a hint, from the left
 } // namespace ui
 
-constexpr const char* VERSION = "1.12.25";
+constexpr const char* VERSION = "1.12.27";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -284,21 +286,19 @@ struct Masking { bool on; double by; std::vector<u32> seen{}; double since = 0; 
 
 struct Seating { Handle vehicle; bool shuffle; double from, by, next; bool apart = false; int asked = 1, back = 0; double sat = NEVER, other = NEVER; }; // apart: taken out of your group; other: when you ordered something else
 
-struct Teller { int till; Handle who; double since; int step = 0, orders = 0, left = -1; double next = 0, next_order = 0; bool armed = false; }; // someone at a till, at gunpoint
-
 // Your partner empties a store. A thing is a till or a display case: its kind and its number there.
 struct Robbing {
     u32 site;
     double from, next = 0;
-    std::optional<Teller> teller = std::nullopt;
     struct Told { Handle who; double next = 0, since = 0; int orders = 0, left = -1; };
     std::map<int, Told> tellers = {}; // who was told to empty which till
     double next_tellers = 0;
     int till_turn = 0;
-    bool held_up = false; // a gun was pointed at them once, that is enough
+    bool deaf = false; // to what goes on around them
     std::optional<Handle> collecting = std::nullopt; // money that lies around
     double collect_from = 0, till_done = NEVER;
-    int collects = 0; // 0 the game's own task, 1 on foot
+    std::optional<std::array<float, 4>> stand_at = std::nullopt; // on the floor, for the money
+    double next_wait = 0;
     double grab_from = NEVER, walk_money = 0, in_reach = NEVER, asked_bag = 0, walled = NEVER; // in_reach: of the money, since
     int bag_asks = 0;
     bool grab_plays = false;
@@ -384,14 +384,15 @@ struct Robbing {
 // Your partner at the security of a store, see security.hpp.
 struct Securing {
     enum Step { PLAN, TO_DOOR, PICK, THROUGH, TO_THING, OFF, GUARD };
-    struct Door { Handle prop; u64 id = 0; double wide = 1; std::array<float, 4> middle{}, lock{}, sides[2]{}, front[2]{}; double open = 0; bool locked = false, failed = false, pushed = false; int tool = 0; };
+    struct Door { Handle prop; u64 id = 0; double wide = 1; std::array<float, 4> middle{}, lock{}, sides[2]{}, front[2]{}; double open = 0; bool locked = false, failed = false, pushed = false; int tool = 0, sort = -1; double size = 0; }; // size: how wide it is, also when that is a garage
     u32 site = 0;
     double from = 0, since = 0, next = 0, next_guard = 0;
     Step step = PLAN;
     std::string doing;
     std::vector<std::pair<int, int>> all;
-    std::set<std::pair<int, int>> skipped;
+    std::set<std::pair<int, int>> skipped, put_off; // left out, and left for later as something else was nearer
     std::optional<std::pair<int, int>> now;
+    bool look_again = false; // they went through a door: is something else nearer now?
     std::array<float, 4> at{}, goal{}; // the thing, and where they walk
     std::vector<Door> doors;
     int door = -1;
@@ -419,7 +420,10 @@ struct Securing {
     int again = 0; // times it was brought back
     enum { WARN, FIRE, FIGHT };
     int shooting = WARN; // at a guard: how far they are
-    double shoot_from = 0, shot_at = NEVER, aim_from = NEVER, sign_from = 0, sign_till = 0;
+    double shoot_from = 0, shot_at = NEVER, aim_from = NEVER, filled = 0, bar_at = NEVER, sign_from = 0; // filled: the bar on the screen, and when it was last drawn
+    double full_at = 0; // when it is full, as the shot should fall
+    bool aims = false;
+    bool aimed_twice = false;
     bool drawn = false, pressed_on = false; // the gun put in their hands; told a second time to fire
     bool single = false, other_side = false; // one door is all: your order to unlock it; tried from its other side as well
     struct Sent { Handle who; double at = -100; int times = 0; };
@@ -431,7 +435,10 @@ struct Securing {
     size_t dictionary = 0; // of those the clip can be in
     double clip_from = NEVER, next_away = 0;
     std::optional<Handle> guard, hunted;
-    double breather = 0, next_look = 0, next_people = 0;
+    double breather = 0, next_look = 0, next_people = 0, next_push = 0;
+    bool inside = false; // they went through a door: ways found from outside say nothing any more
+    bool sent_on = false; // in an open door they stood still in
+    bool in_door = false; // a guard came between while they went through a door
     std::map<u64, double> through; // people they can walk through
     bool hunt = false; // no panel or recorder: the guard himself
     double next_walk = 0, hunt_from = 0;
@@ -451,11 +458,12 @@ struct Scouting {
     std::vector<Way> ways;
     std::vector<std::array<float, 4>> none; // places without a way
     std::array<float, 4> asked_from{};
+    std::optional<std::pair<int, int>> besides; // looked for while they are busy with this one: the way to what comes after it
     double look_again = 0;
     std::string words = "waiting for the store to load";
 };
 struct State {
-    std::optional<Scouting> scouting;
+    std::optional<Scouting> scouting, scouted; // the second: of the other thing there, from when that was the nearest
     struct Till { int left = -1, full = 0; double fell = -100; std::set<u64> around; };
     std::set<u64> put_down; // guards your partner took out
     struct Loose { u32 site; int till; Handle what; int worth; u32 item; bool given_up; }; // money somebody took out of a till
@@ -474,7 +482,7 @@ struct State {
     double next_page = 0;
     std::string page_told; // what the page in the pause menu knows
     bool asking_free = false; // the key that chose the row is up again
-    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"masks", false}, {"first", false}, {"seat", false}, {"rob", false}, {"secure", false}, {"debug", false}}; // off until you turn them on
+    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"together", false}, {"masks", false}, {"first", false}, {"seat", false}, {"rob", false}, {"secure", false}, {"debug", false}}; // off until you turn them on
     bool r3_down = true; // R3 while aiming
     int look = THIRD;
     bool optic = false;
@@ -485,8 +493,14 @@ struct State {
     double next_watch = 0; // of your partner's bags
     struct RushHint { bool on; };
     std::map<u32, int> best_way; // by clip: how that animation could be seen
-    struct Glow { int side; double x, y, size, strength; }; // side: 0 on the guard, 1 the left edge, 2 the right, 3 the bottom; the size of a band in parts of the screen
-    std::optional<Glow> glow; // where the guard is they are about to shoot
+    struct Alert { double turn, fill, strength; }; // how far round to the right of where you look, in degrees; 0 to 1
+    struct Fading { std::array<float, 4> at; double from; };
+    std::optional<Fading> fading; // the bar goes away after the shot
+    int order_noted = -1; // what the settings say: is there an order?
+    bool mend_partner = false;
+    std::optional<Alert> alert; // the guard they are about to shoot
+    struct Notice { std::string text; double from = 0; };
+    std::optional<Notice> notice; // a few small words near the bottom of the screen, for a moment
     std::optional<RushHint> rush_hint; // while you aim at your partner with empty hands
     bool rush_down = true;
     struct Side { u64 at; std::array<float, 2> was, is; std::pair<int, int> of; };
@@ -641,7 +655,23 @@ static void status(const std::string& key, const std::string& text)
     }
 }
 
-static void show(const std::string& text) { host::subtitle(text); }
+// Every message of the mod: small words over the bottom of the screen, in the style of the game's own prompts. They take no buttons and
+// stop nothing: the game's own hint box covered the screen and held you in place (seen in game). What can't be drawn is a subtitle.
+constexpr double NOTICE_FADE = 0.3, NOTICE_TOP = 800; // over the subtitles, also when those have three lines
+static double notice_time(const std::string& text) { return text.size() > 30 ? 5.5 : 3.5; }
+static void show(const std::string& text)
+{
+    if (!S.kit_ok || !ui::ready()) {
+        say("text: " + text + " (as a subtitle, the mod can't draw here)");
+        return host::subtitle(text);
+    }
+    say("text: " + text);
+    std::string words = text;
+    for (char& c : words)
+        c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+    const bool there = S.notice && S.notice->text == words && S.clock - S.notice->from < notice_time(words) - NOTICE_FADE;
+    S.notice = State::Notice{words, there ? S.clock - NOTICE_FADE : S.clock}; // no blinking when it is said again
+}
 
 // A game call that fails turns off the half that needed it, instead of trying forever.
 static Ret call(const char* name, const char* sig, std::initializer_list<Arg> args = {})
@@ -654,7 +684,7 @@ static Ret call(const char* name, const char* sig, std::initializer_list<Arg> ar
         if (!S.broken[S.part]) {
             S.broken[S.part] = true;
             say(S.part + " turned off: " + name + " failed: " + why);
-            show("Better Crims: " + S.part + " turned off, see vise.log");
+            show("Better Crims: " + S.part + " turned off, see crims.log");
         }
     }
     return out;
@@ -1258,6 +1288,37 @@ static void draw_wheel()
     }
 }
 
+// The bar the game shows when someone notices you, in our pink: round the middle of the screen on the side they are, with a small arrow that
+// points at them, pale at first and filled from the middle to both ends. Measured in a picture of the game's: 434 from the middle, 22 degrees
+// long. Made of circles, as a turned picture can't be drawn here.
+static void draw_alert(const State::Alert& n)
+{
+    constexpr double FAR_OUT = 434, HALF = 11, RADIANS = 0.017453292519943295;
+    constexpr int STEPS = 64;
+    const Color full{255, 95, 165, 0.95 * n.strength}, shine{255, 95, 165, 0.07 * n.strength};
+    const auto dot = [&](double degrees, double out, double r, const Color& color) {
+        const double x = ui::width() / 2 + std::sin(degrees * RADIANS) * out, y = 540 - std::cos(degrees * RADIANS) * out;
+        ui::shape("circle", x - r, y - r, r * 2, r * 2, color);
+    };
+    for (int i = 0; i <= STEPS; i += 2)
+        if (const double at = 2.0 * i / STEPS - 1; std::fabs(at) <= n.fill)
+            dot(n.turn + at * HALF, FAR_OUT, 2 + 9 * std::pow(1 - at * at, 0.7), shine);
+    for (int i = 0; i <= STEPS; i++) {
+        const double at = 2.0 * i / STEPS - 1, r = 0.8 + 3.4 * std::pow(std::max(1 - at * at, 0.0), 0.8);
+        dot(n.turn + at * HALF, FAR_OUT, r, std::fabs(at) <= n.fill ? full : Color{235, 225, 232, (0.05 + 0.22 * std::pow(1 - std::fabs(at), 0.4)) * n.strength});
+    }
+    for (int i = 0; i < 9; i++)
+        dot(n.turn, FAR_OUT + 4 + i * 1.7, 8.5 - i * 0.95, full);
+}
+
+static void draw_notice()
+{
+    if (!S.notice)
+        return;
+    const double age = S.clock - S.notice->from, left = notice_time(S.notice->text) - age;
+    ui::banner(S.notice->text, NOTICE_TOP, {PINK[0], PINK[1], PINK[2], std::clamp(std::min(age, left) / NOTICE_FADE, 0.0, 1.0)});
+}
+
 static void draw_debug();
 static void draw_all()
 {
@@ -1265,26 +1326,9 @@ static void draw_all()
     // took them all, and this row was gone (seen in game). So that view comes last, and in it the trail.
     const struct Last { ~Last() { draw_debug(); } } last;
     draw_wheel();
-    if (S.glow && S.glow->side == 0) { // on the guard: circles over each other
-        for (int i = 0; i < 16; i++) {
-            const double r = S.glow->size * (1 - i * 0.06);
-            ui::shape("circle", S.glow->x * ui::width() - r, S.glow->y * 1080 - r, r * 2, r * 2, {PINK[0], PINK[1], PINK[2], 0.06 * S.glow->strength});
-        }
-    } else if (S.glow) { // the whole side of the screen, full at its edge and gone at the inner end, in strips of whole pixels without gaps
-        constexpr int STRIPS = 56;
-        const bool low = S.glow->side == 3;
-        const double all = low ? 1080 : ui::width(), wide = S.glow->size * all;
-        for (int i = 0; i < STRIPS; i++) {
-            const double from = std::floor(wide * i / STRIPS), to = std::floor(wide * (i + 1) / STRIPS), in = (i + 0.5) / STRIPS;
-            if (to <= from)
-                continue;
-            const Color shade{250, 95, 160, S.glow->strength * std::pow(1 - in, 1.6)};
-            if (low)
-                ui::rect(0, all - to, ui::width(), to - from, shade);
-            else
-                ui::rect(S.glow->side == 1 ? from : all - to, 0, to - from, 1080, shade);
-        }
-    }
+    draw_notice();
+    if (S.alert)
+        draw_alert(*S.alert);
     if (S.rush_hint)
     { // over HAND OVER BAG, in line with it: its button is 54 from the edge, at 969 (measured in a picture)
         draw_hint(S.rush_hint->on ? "SLOW DOWN" : "RUSH", ui::width() - 54 + 16, "=" + words_for(RUSH), true, 924 - 9.5);
@@ -1916,7 +1960,7 @@ static void dress()
             } else {
                 S.broken["clothes"] = true;
                 say("clothes turned off: three outfits were accepted but nothing changed");
-                show(name + "'s clothes did not change: clothes turned off, see vise.log");
+                show(name + "'s clothes did not change: clothes turned off, see crims.log");
             }
         }
         return;
@@ -3130,6 +3174,7 @@ static void give_page()
         {HEADER, "", "Bags", ""},
         on("loot", "Hand over full bags", "The moment you fill your stash bag, you hand it to your partner. Not in missions."),
         on("boot", "Partner stows bags too", "When you put a stash bag in the boot, your partner puts theirs in as well."),
+        on("together", "Together after a load", "Remembers with every save if your partner was with you. Load it and they are next to you again. Works for saves you make from now on. Not in missions. By kunaiss."),
         {HEADER, "", "Orders", ""},
         on("seat", "Passenger seat", "On the Crims page of your partner's menu: they get into the passenger seat of the car you stand next to, or else the last one you used, and wait for you. Not in missions."),
         on("rob", "Rob the place", "On the Crims page of your partner's menu, in stores: they smash the cases and fill their bag until nothing is left, and hand you the bag when it is full. Not in missions."),
@@ -3220,6 +3265,7 @@ static void make_menu()
     host::menu_toggle("loot", "Hand over full bags", "The moment you fill your stash bag, you hand it to your partner. Not in missions.", S.on["loot"]);
     host::menu_action("bag", "Hand over your bag now", "Gives a stash bag, from your hand or your back, to your partner. Stand next to them.");
     host::menu_toggle("boot", "Partner stows bags too", "When you put a stash bag in the boot, your partner puts theirs in as well.", S.on["boot"]);
+    host::menu_toggle("together", "Partner next to you after a load", "Remembers with every save if your partner was with you. Load it and they are next to you again. Works for saves you make from now on. Not in missions. By kunaiss.", S.on["together"]);
     host::menu_action("stowbag", "Partner stows their bags now", "Your partner puts their stash bags in the boot of the vehicle nearest to you.");
     host::menu_toggle("first", "First person with R3", "Click R3 to go to first person and back. While you aim it goes round: third person, down the sights or scope, first person. Hold R3 to look behind.", S.on["first"]);
     host::menu_number("fov", "First person FOV", "How wide you see in first person, in degrees across a 16:9 screen. 84 is the game's own. Zooming in while you aim stays as strong as it was.", own_fov(), 60, 120);
@@ -4627,11 +4673,9 @@ static void let_go()
 }
 
 static void stop_asking();
-static void end_teller(Handle partner);
 static void let_tellers_go();
 static void end_robbing(const std::string& why, bool stop)
 {
-    end_teller(partner_now());
     let_tellers_go();
     say(fmt("rob: over after %.0f seconds, %d emptied, %d skipped: %s", S.clock - S.robbing->from, S.robbing->emptied, static_cast<int>(S.robbing->skipped.size()), why.c_str()));
     const Handle partner = partner_now();
@@ -4641,6 +4685,8 @@ static void end_robbing(const std::string& why, bool stop)
     stop_asking();
     if (!S.robbing->through.empty() && exists(partner))
         call("ENTITY::_REMOVE_ALL_NO_COLLISION_ENTITIES", "h->", {partner});
+    if (exists(partner) && S.robbing->deaf)
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {partner, false}), call("PED::SET_PED_CAN_RAGDOLL", "h,b->", {partner, true});
     if (exists(partner))
         call("PED::_CLEAR_PED_COMBAT_STANCE", "h->", {partner}), call("PED::_CLEAR_PED_MOVE_RATE_OVERRIDE", "h->", {partner}), call("PED::_CLEAR_PED_MAX_MOVE_BLEND_RATIO", "h->", {partner});
     drop_side();
@@ -5271,6 +5317,7 @@ static void walk_through(Handle my_ped, Handle partner)
         more += since < 0 ? 1 : 0;
         since = S.clock;
         call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", {partner, someone, false});
+        call("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", {someone, partner, false}); // nor they into your partner
     }
     if (more != 0)
         say(fmt("rob: %d people in the way, they can walk through them", more));
@@ -5326,7 +5373,8 @@ static void mind_the_speed(Handle partner)
     call("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", {partner, r.rush ? (cap == 1 ? 1.15 : 1.3) : 1.1});
 }
 
-static bool hold_teller(Handle my_ped, Handle partner);
+static void wait_at_till(Handle partner);
+static bool money_lies(u32 site);
 static void tell_tellers(Handle my_ped, Handle partner);
 static bool being_emptied(u32 site);
 static bool is_guard(Handle someone);
@@ -5391,6 +5439,11 @@ static void follow_robbing(Handle my_ped, Handle partner)
         return end_robbing("they didn't come back into the store");
     }
     r.out_since = NEVER;
+    if (!r.deaf) { // nobody they bump into, who shouts or draws a gun takes them off it: that is yours to handle
+        r.deaf = true;
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {partner, true});
+        call("PED::SET_PED_CAN_RAGDOLL", "h,b->", {partner, false});
+    }
     walk_through(my_ped, partner);
     if (S.side && (!r.now || S.side->of != *r.now))
         drop_side();
@@ -5399,8 +5452,11 @@ static void follow_robbing(Handle my_ped, Handle partner)
     if (pass_bag(my_ped, partner, theirs) || !S.robbing)
         return;
     tell_tellers(my_ped, partner);
-    if (hold_teller(my_ped, partner))
-        return;
+    if (r.now && r.now->first == TILL && (money_lies(r.site) || being_emptied(r.site))) { // what lies on a counter first, and nobody's till while others empty theirs
+        say(fmt("rob: %s can wait, there is money on the counter or coming", thing_name(*r.now).c_str()));
+        r.now.reset(), r.idle = r.walking = NEVER;
+        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+    }
     if (r.now) {
         const int left = left_in(r.site, *r.now);
         if (left != r.left)
@@ -5628,15 +5684,23 @@ static void follow_robbing(Handle my_ped, Handle partner)
     }
     if (collect_loose(partner)) // money that is out already comes first
         return;
+    const bool tills_wait = being_emptied(r.site) || S.clock - r.from < 1; // whoever is at a till is told first, and nobody's till while others empty theirs
+    bool waits = false;
     std::tuple<int, int, double> best; // the big tills, then the cases, then small tills
     for (const Thing& t : things_left(r.site)) {
         if (r.skipped.count(t))
             continue;
+        if (t.first == TILL && tills_wait) {
+            waits = true;
+            continue;
+        }
         const auto seen = r.visits.find(t);
         const std::tuple<int, int, double> way{t.first == CASE ? 1 : left_in(r.site, t) >= BIG_TILL ? 0 : 2, seen == r.visits.end() ? 0 : seen->second, leg_to(partner, t)};
         if (!r.now || way < best)
             r.now = t, best = way;
     }
+    if (!r.now && waits)
+        return wait_at_till(partner);
     if (r.now && r.now->first == TILL) // the game's task would have them grab whoever is there
         if (const auto who = at_the_till(my_ped, partner, r.site, *r.now)) {
             if (r.tellers.count(r.now->second) == 0) { // a guard on their feet, or the police
@@ -5644,13 +5708,8 @@ static void follow_robbing(Handle my_ped, Handle partner)
                 r.skipped.insert(*r.now), r.now.reset();
                 return;
             }
-            if (r.held_up) { // they are at it: what comes out is taken as it comes
-                r.doing = "waiting for the next money from the tills", r.now.reset();
-                return;
-            }
-            r.teller = Teller{r.now->second, *who, S.clock};
             r.now.reset();
-            return;
+            return wait_at_till(partner);
         }
     if (!r.now) {
         if (S.clock - r.till_done < 6 || std::any_of(S.tills.begin(), S.tills.end(), [](const auto& t) { return S.clock - t.second.fell < 6; })) { // it can still fall out of their hands
@@ -5723,7 +5782,7 @@ static void look_at_robbing()
         S.next_facts = 0;
         show(S.on["debug"] ? "Debug view on" : "Debug view off");
     }
-    if (!S.on["debug"] || !(S.on["rob"] || S.on["secure"])) {
+    if (!S.on["debug"] || !(S.on["rob"] || S.on["secure"] || S.on["together"])) {
         S.facts.clear(), S.marks.clear(), S.way_points.clear();
         if (S.path != -1)
             call("PATH::_NAVMESH_CLEAR_REQUESTED_PATH", "i32->b", {S.path}), S.path = -1;
@@ -5752,6 +5811,8 @@ static void look_at_robbing()
         const std::string bags = bag_list(bags_of(partner, true)), who = player_is() == JASON ? "Lucia" : "Jason";
         S.facts.push_back(who + "'s bag: " + (bags.empty() ? std::string("none") : bags) + (S.robbing && S.robbing->bundles ? fmt(". Taken here: %d bundles, %d", S.robbing->bundles, S.robbing->money_taken) : ""));
     }
+    if (S.on["together"])
+        S.facts.push_back("After a load: " + host::together());
     look_at_car(my_ped);
     if (S.on["secure"])
         look_at_route();
@@ -6203,6 +6264,34 @@ static void mod_start()
     say(std::string("Better Crims ") + VERSION + " loaded");
 }
 
+// While they have an order they don't react to anything around them. When the mod is taken out or the game stops in the middle of it, that is
+// put right the next time.
+static void mend_partner()
+{
+    const bool busy = S.robbing || S.securing;
+    if (S.order_noted == -1) {
+        std::string was;
+        S.mend_partner = !host::get("order_runs", was) || was == "yes";
+    }
+    if (S.order_noted != busy)
+        S.order_noted = busy, host::set("order_runs", std::string(busy ? "yes" : "no"));
+    if (!S.mend_partner || S.broken["mend"])
+        return;
+    S.part = "mend";
+    const Handle partner = partner_now();
+    if (busy)
+        S.mend_partner = false;
+    if (busy || !exists(partner) || partner == player_ped() || host::mission() || in_cutscene() || swapping())
+        return;
+    S.mend_partner = false;
+    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {partner, false});
+    call("PED::SET_PED_CAN_RAGDOLL", "h,b->", {partner, true});
+    call("PED::_CLEAR_PED_COMBAT_STANCE", "h->", {partner});
+    call("ENTITY::_REMOVE_ALL_NO_COLLISION_ENTITIES", "h->", {partner});
+    allow_guns(partner, true);
+    say("order: your partner reacts to things again, in case an order was cut off");
+}
+
 static void mod_tick(double dt)
 {
     S.clock += dt;
@@ -6232,6 +6321,7 @@ static void mod_tick(double dt)
     timed("seat", sync_seat);
     timed("tills", sync_tills);
     timed("rob", sync_rob);
+    timed("mend", mend_partner);
     timed("secure", sync_secure);
     timed("scout", sync_scouting);
     timed("crims", sync_crims);
@@ -6239,8 +6329,10 @@ static void mod_tick(double dt)
     timed("survey", sync_survey);
     timed("debug", [] { look_at_robbing(), look_where(); });
     // the first seconds let VISE fetch the game's font and buttons; after that it only runs while something is drawn
-    if (S.kit_ok && (S.view || !S.made.empty() || S.rush_hint || !S.facts.empty() || S.drawn || S.clock < 30)) {
-        S.drawn = S.view.has_value() || !S.made.empty() || S.rush_hint || !S.facts.empty();
+    if (S.notice && S.clock - S.notice->from > notice_time(S.notice->text))
+        S.notice.reset();
+    if (S.kit_ok && (S.view || S.notice || S.alert || !S.made.empty() || S.rush_hint || !S.facts.empty() || S.drawn || S.clock < 30)) {
+        S.drawn = S.view.has_value() || S.notice || S.alert || !S.made.empty() || S.rush_hint || !S.facts.empty();
         timed("drawing", [&] { S.kit_ok = ui::tick(dt, draw_all); });
         if (!S.kit_ok)
             say("wheel: drawing failed, messages are used instead");

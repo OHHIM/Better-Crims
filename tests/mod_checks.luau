@@ -10,7 +10,7 @@ local P -- both characters' guns: a, b = long guns, p = pistol; hand = what they
 local W
 local function fresh(t)
   log, subs, sent = {}, 0, {}
-  if t == "first run" then store = {} elseif t ~= "keep settings" then store = { trunk = true, guns = true, clothes = true } end
+  if t == "first run" then store = {} elseif t ~= "keep settings" then store = { trunk = true, guns = true, clothes = true } end; if t ~= "keep settings" then store.order_runs = "no" end
   W = { me = J, wear = { [J] = 0xE251A9C6, [L] = 0xFD375F91 }, chase = true, aware = false, mission = false, cut = false, swap = false,
         dist = 3, car = 2, dead = false, known = {}, incar = {}, owned = { 31, 32, 33, 34, 35 }, partner = true, broken = nil, cmd = nil, extra = 0, flag = {}, bags = {}, pad = "dualsense", keys = {}, buttons = {}, mine = { 21 }, lastcar = true, item = 0, open = 0, page = 4, focus = 10, tab = 1, objects = true, tri = false, nokit = t == "no kit" }
   DRAWN = {}
@@ -215,7 +215,7 @@ vise = {
   input = { pad_is_down = function(b) return b == "TRIANGLE" and W.tri or W.buttons[b] == true end, is_down = function(k) return W.keys[k] == true end,
     pad_axis = function() return 0 end, pad_type = function() return W.pad end, pad_backend = function() return "sdl3" end },
   joaat = function(s) return s end,
-  log = function(s) assert(#s <= 256); table.insert(log, s) end, on_tick = function(f) tick = f end, on_unload = function(f) UNLOAD = f end,
+  log = function(s) assert(#s <= 256); table.insert(log, s); local drawn = string.match(s, "text: (.*)$"); if drawn and not string.find(s, "as a subtitle", 1, true) then subs += 1; SHOWN = drawn end end, on_tick = function(f) tick = f end, on_unload = function(f) UNLOAD = f end,
   perf = { stats = function() return { scripts = { { name = "other", avg_ms = 1, max_ms = 25 }, { name = "quick", avg_ms = 2, max_ms = 3 } } } end },
   time = { clock = function() return NOW end },
   subtitle = { show = function(text) subs += 1; SHOWN = text; return 1 end },
@@ -225,7 +225,7 @@ vise = {
   native = { available = function() return true end, handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= id(0) end,
     call = function(n, sig, ...)
       assert(not drawing, "natives do not work while drawing")
-      local e = N[n]; assert(e, "unknown native " .. n); assert(e[1] == sig, "wrong signature for " .. n)
+      local e = N[n]; assert(e, "unknown native " .. n); assert(e[1] == sig or (n == "ENTITY::GET_ENTITY_MODEL" and sig == "h->u64"), "wrong signature for " .. n) -- half of a model's name is enough to compare it, but not to ask for its size
       local want = 0; for _ in string.gmatch(string.split(sig, "->")[1], "[^,]+") do want += 1 end
       assert(select("#", ...) == want, "wrong argument count for " .. n)
       if W.broken == n then error("boom") end
@@ -646,7 +646,7 @@ shut(); store.trunk = false; start("keep settings"); store.trunk = false; start(
 -- faults
 start(); run(12); check(has("slowest scripts: other 25.0 ms (average 1.00), quick 3.0 ms"), "the log names the slowest scripts")
 start(); run(5); check(not has("slow:"), "no word about speed while all is quick"); W.slow = "PLAYER::GET_PLAYERS_LAST_VEHICLE"; body(J); run(3); you(777); run(10); local s = 0; for _, l in log do if string.find(l, "slow: clothes", 1, true) then s += 1 end end; check(s == 1, "a slow part is named in the log, once in a while")
-start(); W.broken = "WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"; run(5); local f = 0; for _, l in log do if string.find(l, "turned off", 1, true) then f += 1 end end
+start(); W.broken = "WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"; run(5); local f = 0; for _, l in log do if string.find(l, "trunk turned off:", 1, true) then f += 1 end end
 check(f == 1, "a failing gun call turns the trunk part off once"); W.known = { [501] = true }; body(J); body(L); run(3); you(777); run(8); check(wears(L) == 504, "and leaves clothes working")
 
 -- first person: R3 while aiming. W.up: the game's own raised sights, which every click it sees turns round
@@ -1011,6 +1011,8 @@ N["PED::_CLEAR_PED_MAX_MOVE_BLEND_RATIO"] = { "h->", function(h) assert(h == PA)
 N["PED::_CLEAR_PED_MOVE_RATE_OVERRIDE"] = { "h->", function(h) assert(h == PA); W.rate = nil end }
 N["ENTITY::GET_ENTITY_HEADING"] = { "h->f32", function(h) assert(h == PA); return W.faces or math.atan2((W.dist or 3) - (FIX_X or 0), 0) end }
 N["ENTITY::SET_ENTITY_HEADING"] = { "h,f32->", function(h, v) assert(h == PA); W.faces = v end }
+N["PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"] = { "h,b->", function(h, on) assert(h == PA); W.deaf = on end }
+N["PED::SET_PED_CAN_RAGDOLL"] = { "h,b->", function(h, on) assert(h == PA); W.sturdy = not on end }
 N["PED::_DOES_PED_HAVE_COMBAT_STANCE"] = { "h->b", function(h) return h == PA and W.fighting == true end }
 N["PED::_ENABLE_PED_COMBAT_STANCE"] = { "h,b->", function(h, on) assert(h == PA and on == false); W.fighting = nil; W.calmed = true end }
 N["PED::_CLEAR_PED_COMBAT_STANCE"] = { "h->", function(h) assert(h == PA); W.cleared = true end }
@@ -1167,8 +1169,8 @@ do
   N2("OBJECT::_IS_LOCKED_DOOR", "u64->b", function() return X.locked == true end)
   N2("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", function(d, on, mask, value) assert(on and mask == 1 and value == 0); did("flags"); if not X.bolted then X.locked = false end end)
   N2("OBJECT::_GET_DOOR_OPEN_RATIO", "u64->f32", function() return X.ratio or 0 end)
-  N2("OBJECT::_SET_DOOR_RATIO_AWAY_FROM_POSITION", "u64,f32,b,v3,i32->", function(d, r, _, from) assert(not X.locked and r == 1); if not X.jam then X.ratio, X.shut = r, nil end; did("open"); X.leg_to = { if string.unpack("<f", from) < 5 then 6.1 else 3.9, 0 } end)
-  N2("MISC::GET_MODEL_DIMENSIONS", "u32,buf,buf->", function(m, a, b) buffer.writef32(b, 0, 1) end)
+  N2("OBJECT::_SET_DOOR_RATIO_AWAY_FROM_POSITION", "u64,f32,b,v3,i32->", function(d, r, _, from) assert(not X.locked and r == 1); X.pushes = (X.pushes or 0) + 1; if X.relock and X.pushes == 1 then X.locked = true elseif not X.jam then X.ratio, X.shut = r, nil end; did("open"); X.leg_to = { if string.unpack("<f", from) < 5 then 6.1 else 3.9, 0 } end)
+  N2("MISC::GET_MODEL_DIMENSIONS", "u64,buf,buf->", function(m, a, b) buffer.writef32(b, 0, X.wide or 1) end)
   N2("ENTITY::GET_ENTITY_MODEL", "h->u32", function() return 5 end)
   N2("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", function(h, o) assert(h == DOOR); local along, off = string.unpack("<ff", o); return 5 - off, -0.5 + along, 0 end)
   -- a room behind x = 5, with a door in the wall there; the panel hangs at x = 8 on a wall at 8.1
@@ -1185,15 +1187,15 @@ do
   N2("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", function(h, v) assert(h == PA); X.rate = v end)
   N2("TASK::GET_NAVMESH_ROUTE_RESULT", "h->i32", function() local w = X.route; return if not w then 0 elseif NOW_TICK() < w.at then w.was elseif #w.way > 0 then 3 else 2 end)
   N2("PATH::_FIND_CLOSEST_NAVMESH_POINT", "v3,f32,i32->v3", function(at, r, f) assert(f == 3 or f == 0); if X.only0 and f == 3 then return 0, 0, 0 end; local x, y, z = string.unpack("<fff", at); if X.nomesh then return 0, 0, 0 end; local floor = if X.up and X.stairs then X.up else 0; if math.abs(z - floor) > r then return 0, 0, 0 end; return math.min(x, 7.5), y, floor end)
-  N2("TASK::TASK_GO_STRAIGHT_TO_COORD", "", function(p, a, b) local xy = string.pack("<ff", 0, 0); did("straight"); X.leg = X.leg_to; if X.leg_to then X.to = X.leg_to end end)
+  N2("TASK::TASK_GO_STRAIGHT_TO_COORD", "", function(p, a, b) local xy = string.pack("<ff", 0, 0); did("straight"); X.leg = X.leg_to; if X.wait and X.down then X.wait = nil elseif X.leg_to then X.to = X.leg_to end end)
   N2("ENTITY::GET_ENTITY_SPEED", "", function() return if X.to and not X.stuck and not (X.x > 4.5 and X.x < 5 and (X.jam or X.shut)) then 2 else 0 end)
-  N2("TASK::CLEAR_PED_TASKS", "", function(h) if h == SHOPPER or (h == GUARD and X.group == "CIVMALE") then return end; assert(h == PA); X.to, X.doing, X.clip = nil, nil, nil; did("clear") end)
+  N2("TASK::CLEAR_PED_TASKS", "", function(h) if h == SHOPPER or (h == GUARD and X.group == "CIVMALE") then return end; assert(h == PA); if X.early and X.doing == 0x264B3697 then X.locked = true end; X.to, X.doing, X.clip = nil, nil, nil; did("clear") end)
   N2("TASK::TASK_TURN_PED_TO_FACE_COORD", "", function() X.turned = true end)
   N2("TASK::_TASK_ENTITY_INTERACTION", "h,buf->b", function(p, b) local flags = buffer.readu32(b, 0); assert(p == PA and (flags == 0 or flags == 32) and buffer.readu32(b, 4) == 0 and buffer.readu32(b, 0x34) == 2); local what, on = buffer.readu32(b, 8), buffer.readstring(b, 0x10, 16)
     if what == 0x264B3697 then assert(DOOR_FLAGS and DOOR_SORT == 17 and on == DOOR and math.abs(X.x - 5) < 1.4, "at the door"); did("screwdriver")
     elseif what == 0xC8A25754 then assert(DOOR_SORT ~= 17 and on == DOOR and math.abs(X.x - 5) < 1.4, "at the door"); did("snapgun") elseif what == 0x21768CA1 then assert(on == PROPS[7]); did("press") elseif what == 0x5F0E9292 then assert(on == PROPS[3]); did("pull") else error("an animation nobody knows") end
     X.picked = NOW_TICK(); assert(X.noguns, 'no gun in the way'); if X.refuses then return false end; if X.first_no and flags == 0 then return true end; X.doing = what; return true end)
-  N2("TASK::GET_SCRIPT_TASK_STATUS", "", function(h, t) if X.doing and NOW_TICK() > X.picked + (if X.doing == 0xC8A25754 or X.doing == 0x264B3697 then (X.prompt or 150) else X.anim or 105) then if X.doing == 0xC8A25754 and X.by_game then X.locked = false end; X.doing = nil end; return if t == 0x31 and h == PA and X.doing then 1 else 7 end)
+  N2("TASK::GET_SCRIPT_TASK_STATUS", "", function(h, t) if X.early and X.doing == 0x264B3697 and NOW_TICK() > X.picked + 60 then X.locked = false end; if X.doing and NOW_TICK() > X.picked + (if X.doing == 0xC8A25754 or X.doing == 0x264B3697 then (X.prompt or 150) else X.anim or 105) then if X.doing == 0xC8A25754 and X.by_game then X.locked = false end; X.doing = nil end; return if t == 0x31 and h == PA and X.doing then 1 else 7 end)
   N2("STREAMING::HAS_ANIM_DICT_LOADED", "u32->b", function(d) assert(d >= 0xD1C70000 and d <= 0xD1C70009, "a dictionary, not a clip set"); return X.dict == true end)
   N2("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND", "h->h", function(h) assert(h == PA); return if X.tool and X.doing then PROPS[3] else id(0) end)
   N2("ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND", "h->h", function(h) assert(h == PA); return if X.holds then PROPS[7] else id(0) end)
@@ -1227,7 +1229,7 @@ do
   N2("PED::_IS_PED_INTIMIDATED", "h->b", function(h) return h == GUARD and X.quits == true end); N2("PED::IS_PED_FLEEING", "h->b", function() return false end); N2("TASK::IS_PED_CUFFED", "h->b", function() return false end)
   N2("PED::_IS_PED_AIMING", "h->b", function(h) assert(h == PA); return X.gun ~= nil and not X.not_aiming end)
   N2("PED::TIME_SINCE_PED_LAST_SHOT", "h->f32", function(h) assert(h == PA); return if X.shots and NOW_TICK() >= X.shots then (NOW_TICK() - X.shots) / 30 else 500 end)
-  N2("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", function(p, g, ms, how) assert(p == PA and g == GUARD and X.gun and X.safe and how == 0 and not X.quits); did("shoot"); if not X.no_shot then X.shots = NOW_TICK() + 6 end end)
+  N2("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", function(p, g, ms, how) assert(p == PA and g == GUARD and X.gun and X.safe and how == 0 and not X.quits); did("shoot"); X.fired_at = X.fired_at or NOW_TICK(); if not X.no_shot then X.shots = NOW_TICK() + 6 end end)
   N2("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3", function() return X.me or 0, 0, 1.6 end); N2("CAMERA::GET_FINAL_RENDERED_CAM_ROT", "i32->v3", function() return 0, 0, X.yaw or -90 end); N2("GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD", "v3,buf,buf->b", function(w, x, y) buffer.writef32(x, 0, 0.5); buffer.writef32(y, 0, 0.5); return (X.yaw or -90) == -90 end)
   N2("PED::REGISTER_TARGET", "h,h,b->", function(p, g) assert(p == PA and g == GUARD) end)
   N2("TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", function(p, g, a, b, c, d) assert(p == PA and g == GUARD and X.safe and a == 0 and b == 0 and c == -1 and d == 0); did("fight"); if X.no_shot ~= 2 then X.shots = NOW_TICK() + 6 end end)
@@ -1277,9 +1279,12 @@ do
     local before = PROMPT_MEMORY; PROMPT_MEMORY = function(a, size) if a == 0x660000034 then local b = buffer.create(size); buffer.writeu32(b, 0, DOOR_FLAGS); return b end; if a == 0x66100009C or a == 0x662000050 or a == 0x66200100D then local b = buffer.create(size); if size == 8 then buffer.writeu32(b, 0, 0x62001000); buffer.writeu32(b, 4, 6) elseif size == 1 then buffer.writeu8(b, 0, DOOR_SORT) else buffer.writeu32(b, 0, 7) end; return b end; return before(a, size) end
     DOOR_FLAGS, DOOR_SORT = 0x1001, 17; store_with({ shopper = true }); order(1100); check(string.find(list(), "clear screwdriver", 1, true) and string.find(list(), "alarm", 1, true) and not string.find(list(), "snapgun", 1, true) and has("the lock takes the screwdriver: door flags 00001001, sort 17"), "a lock for a screwdriver: that, no snap gun: " .. list())
     check(has("people in the way, they can walk through them") and X.back and X.freed == nil, "nobody there can be bumped into, and that ends with the order")
+    store_with({ wide = 3, early = true }); order(1100); check(string.find(list(), "clear screwdriver clear open straight", 1, true) and X.panel == 1 and not has("not through the door") and not has("still shut"), "a garage door that opens before the animation ends: they finish it, or it is locked again: " .. list())
     DOOR_FLAGS, DOOR_SORT = 0x1001CC3, 1; store_with(); order(900); check(string.find(list(), "snapgun", 1, true) and not string.find(list(), "screwdriver", 1, true) and X.panel == 1, "the same lock at an ordinary door: the snap gun: " .. list())
     DOOR_FLAGS = 0x1000101; store_with(); order(900); check(not string.find(list(), "snapgun", 1, true) and not string.find(list(), "screwdriver", 1, true) and X.locked and X.panel == 0, "one that has to be blown open: not theirs: " .. list())
-    store_with(); menu(true); crims(go, "SQUARE"); menu(false); go(100); check(list() == "" and has("takes only explosives") and not has("one door ordered") and X.locked, "also not when you ask for it: " .. list())
+    store_with(); menu(true); crims(go, "SQUARE"); menu(false); go(100); check(list() == "" and has("the lock takes only explosives") and not has("one door ordered") and X.locked, "also not when you ask for it: " .. list())
+    DOOR_FLAGS = 0x1000001; store_with(); menu(true); crims(go, "SQUARE"); menu(false); go(100); check(list() == "" and has("the lock takes nothing they have") and not has("one door ordered"), "a vault: no lock to pick, not theirs: " .. list())
+    store_with(); order(900); check(not string.find(list(), "snapgun", 1, true) and X.locked, "also not on their way to the alarm: " .. list())
     DOOR_FLAGS, DOOR_SORT = nil, nil
     PROMPT_MEMORY = before
   end
@@ -1289,7 +1294,7 @@ do
   store_with({ refuses = true }); order(900); check(string.find(list(), "snapgun clear clip8BC85AA7 unlock", 1, true) ~= nil and string.find(list(), "clip64878D8A alarm", 1, true) ~= nil and string.find(list(), "clip4297EC12 tape", 1, true) ~= nil and X.tape == 2, "the game refuses its animations: the clips alone: " .. list())
   store_with({ locked = false, gun = 0xA001 }); order(600); check(string.sub(list(), 1, 4) == "away" and not string.find(list(), "draw", 1, true) and X.panel == 1, "a gun in their hands goes away, no locked door: straight there: " .. list())
   store_with({ locked = false }); order(20); X.gun = 0xA001; go(6); check(X.gun == nil, "and again when the game gives them one")
-  store_with({ guard = 7 }); order(1200); check(string.find(list(), "unlock clear clear draw aim shoot clear wound", 1, true) ~= nil and X.panel == 1 and X.tape == 2 and X.safe == false and X.gun == nil, "a guard behind the door: one shot in the leg once it is open, then on with it: " .. list()); check(select(2, string.gsub(list(), "shoot", "")) == 1 and select(2, string.gsub(list(), "draw", "")) == 1, "once")
+  store_with({ guard = 7 }); order(1200); check(string.find(list(), "unlock clear open straight clear draw aim shoot clear wound straight", 1, true) ~= nil and X.panel == 1 and X.tape == 2 and X.safe == false and X.gun == nil, "a guard behind the door: one shot in the leg once it is open, then on with it: " .. list()); check(select(2, string.gsub(list(), "shoot", "")) == 1 and select(2, string.gsub(list(), "draw", "")) == 1, "once")
   store_with({ guard = 7, group = "CIVMALE" }); order(1200); check(not string.find(list(), "draw", 1, true) and X.panel == 1, "someone who works there: left alone")
   store_with({ guard = 7, group = "COP", armed = true }); order(1200); check(not string.find(list(), "draw", 1, true), "the police: not their business")
   store_with({ shopper = true, locked = false }); order(600); check(not string.find(list(), "draw", 1, true) and X.panel == 1, "a customer: left alone")
@@ -1299,6 +1304,14 @@ do
   store_with({ panel = 1, tape = 2 }); menu(true); check(ROB_ROW() == nil and has("no alarm, recorder or guard here"), "nothing left: no row"); menu(false)
   store_with({ stuck = true }); order(2400); check(has("they didn't get to that door") and has("secure: over"), "they don't get anywhere: over: " .. list())
   store_with({ locked = false, shut = true }); order(900); check(list() == "walk4 open straight walk8 clear press alarm walk8 clear pull tape clear", "a door that is only closed: opened, through it, on with it: " .. list())
+  store_with({ relock = true }); order(900); check(has("still shut, open 0.00, and locked again") and X.panel == 1 and not has("not through the door"), "locked again right after: unlocked and pushed once more, no waiting before it: " .. list())
+  store_with(); local words, most, shown = {}, 0, SHOWN; order(0); for _ = 1, 900 do DRAWN = {}; go(1); local n = 0; for _, d in DRAWN do if d[1] == "text" then n += 1; if d[2] ~= words[#words] then table.insert(words, d[2]) end end end; most = math.max(most, n) end
+  check(table.concat(words, " | ") == "ALARM OFF | CAMERA FOOTAGE GONE" and most == 1, "on the screen: only when the alarm is off and when the tape is out, small: " .. table.concat(words, " | ")); DRAWN = {}; go(200); check(#DRAWN == 0, "and gone after a moment")
+  store_with(); go(600); local before = #log; order(900); local ahead, used = false, false; for i = before + 1, #log do ahead = ahead or string.find(log[i], "scout: site", 1, true) ~= nil and string.find(log[i], "the camera recorder", 1, true) ~= nil; used = used or ahead and string.find(log[i], "the shortest of", 1, true) ~= nil end
+  check(ahead and used and X.panel == 1 and X.tape == 2 and X.paths == 0, "while they are at the alarm the way to the recorder is looked for, and used: " .. list())
+  store_with(); go(600); X.y = 3; go(600); order(1500); check(has("nearer now") and has("what is known is from outside") and X.panel == 1 and X.tape == 2, "through the door: ways found from outside are not used any more: " .. list())
+  store_with({ y = 3, locked = false }); go(600); X.y = -3; go(400); X.y = 3; go(400); check(has("scout: site") and X.paths == 0, "walking back and forth between the two"); order(20); check(not has("nothing known yet"), "what was known of each is still known")
+  store_with({ guard = 7, wait = true }); order(1200); check(X.panel == 1 and X.tape == 2 and has("they stand in the open door") and not has("after 5.1 seconds"), "they stand still in the open door after a guard: sent on, no five seconds: " .. list())
   store_with({ locked = false, shut = true, jam = true }); order(2400); check(has("not through the door") and has("secure: over") and X.panel == 0, "one that doesn't open: twice, then over")
   store_with({ locked = false }); order(40); X.shut = true; go(1200); check(X.panel == 1 and string.find(list(), "open straight", 1, true), "a door that closes before them: that door is next: " .. list())
   store_with({ locked = false, low = true }); order(900); check(X.panel == 1 and has("it hangs 0.0 m over the floor"), "a panel with its place on the floor: " .. list())
@@ -1316,7 +1329,10 @@ do
   store_with({ up = 4, stairs = true, locked = false, low = true, well = true }); order(900); check(X.panel == 1 and has("it hangs 0.0 m over the floor"), "a panel next to stairs down: its own floor, not the stairs': " .. list())
   store_with({ locked = false, first_no = true }); order(1200); check(has("nothing seen of way 0") and has("way 1") and not string.find(list(), "clip", 1, true) and X.tape == 2, "the interaction as it is ends at once: with the flag of the doors: " .. list())
   store_with({ locked = false, unseen = true, tool = true, holds = true }); order(1200); check(has("something in their hands true") and not string.find(list(), "clip", 1, true) and X.tape == 2, "no clip known, but tools in their hands: that is it: " .. list())
-  store_with({ locked = false, y = 3 }); order(1200); check(string.find(list(), "alarm.*tape") ~= nil, "the recorder is nearer, the alarm still first: " .. list())
+  store_with({ locked = false, y = 3 }); order(1200); check(string.find(list(), "tape.*alarm") ~= nil and X.panel == 1 and X.tape == 2, "the recorder is nearer: that first, then the alarm: " .. list())
+  store_with({ locked = false, y = -3 }); order(1200); check(string.find(list(), "alarm.*tape") ~= nil and X.panel == 1 and X.tape == 2, "the alarm is nearer: that first, then the recorder: " .. list())
+  store_with({ y = 3 }); order(1500); check(string.find(list(), "snapgun unlock.*alarm.*tape") ~= nil and has("the alarm panel is nearer now") and not has("the camera recorder is nearer now") and X.panel == 1 and X.tape == 2, "behind the door the alarm is nearer: that first after all, and no going back and forth: " .. list())
+  store_with({ locked = false, y = 3, tape = 2 }); order(900); check(X.panel == 1 and not string.find(list(), "tape", 1, true), "the nearer one is done already: the other one: " .. list())
   store_with(); order(10); check(X.pace == 2 and X.rate == nil, "walking there as usual"); X.near_me = true; W.buttons.LT = true; go(3); W.buttons.RT = true; go(2); W.buttons.RT = nil; go(3); check(has("told to hurry") and X.pace == 3 and X.rate == 1.25, "L2 at them and R2: they hurry, also with the robbing switched off"); W.buttons.LT = nil; local at_door; for _ = 1, 600 do go(1); if at_door == nil and string.find(list(), "snapgun", 1, true) then at_door = NOW_TICK() end; if string.find(list(), "unlock", 1, true) then break end end; took = (NOW_TICK() - at_door) / 30; check(took > 4.8 and took < 6.2, "the lock takes as long as your prompt: " .. took); go(900); check(X.panel == 1 and X.tape == 2, "and the rest: " .. list())
   store_with({ prompt = 1e9 }); order(1500); check(X.locked and not string.find(list(), "unlock", 1, true) and not has("secure: over"), "the prompt isn't finished: the door stays locked, they wait: " .. list()); X.prompt = 0; go(900); check(X.panel == 1, "and when it is: on with it: " .. list())
   store_with({ leaves = true }); order(1500); check(X.locked and not string.find(list(), "unlock", 1, true) and has("the door is still locked: once more") and select(2, string.gsub(list(), "snapgun", "")) > 3 and X.panel == 0, "you leave the prompt: it comes back, and the door stays locked: " .. list()); X.leaves = nil; go(900); check(X.panel == 1, "and when you finish it: on with it")
@@ -1350,9 +1366,14 @@ do
   store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(10); 
   do -- the sign, a second and a half before the shot, the light, and those who give up
     local function hunt(o) store_with(o); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); local sign; for _ = 1, 300 do go(1); if not sign and has("secure: about to shoot a guard") then sign = NOW_TICK() end; if X.fired_at then break end end; return X.drawn_at end
-    local sign = hunt({ guard = 25 }); check(sign and X.fired_at and (X.fired_at - sign) / 30 > 0.9 and (X.fired_at - sign) / 30 < 1.2, "nobody has to begin: the sign first, a second later the order to fire, which takes them half a second: " .. tostring(sign and X.fired_at and (X.fired_at - sign) / 30))
+    local sign = hunt({ guard = 25 }); check(sign and X.fired_at and (X.fired_at - sign) / 30 > 1.15 and (X.fired_at - sign) / 30 < 1.4, "nobody has to begin: the bar first, as it is nearly full the order to fire, which takes them half a second: " .. tostring(sign and X.fired_at and (X.fired_at - sign) / 30))
     go(20); check(X.down and X.safe == false and has("a shot of their own after 0.2"), "down with the first shot"); go(30); check(has("1 guards down, 0 gave up"), "and over")
-    hunt({ guard = 25, yaw = 90 }); local rings, low = 0, 0; for _, d in DRAWN do if d[1] ~= "text" and d[1] ~= "hint" then rings += 1 end end; check(has("about to shoot a guard, behind you") and rings >= 14, "behind you: said so, and the light is on the screen: " .. rings)
+    hunt({ guard = 25, yaw = 90 }); local rings, low = 0, 0; for _, d in DRAWN do if d[1] ~= "text" and d[1] ~= "hint" then rings += 1 end end; check(has("about to shoot a guard, behind you") and rings >= 80, "behind you: said so, and the bar is on the screen: " .. rings)
+    do hunt({ guard = 25 }); store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); local frames, empty, at = 0, 0, nil
+      for _ = 1, 400 do DRAWN = {}; go(1); local n = 0; for _, d in DRAWN do if d[1] == "shape" or d[1] == "circle" then n += 1 end end; if n >= 70 then frames += 1; at = at or true elseif at and not X.down then empty += 1 end; if X.down then break end end
+      check(frames > 25 and empty == 0, "the bar is there in every frame until the shot, it doesn't blink: " .. frames .. ", without it: " .. empty) end
+    do local function bar() DRAWN = {}; MOD_DRAW(); local pink, x, y = 0, 0, 0; for _, d in DRAWN do if d[1] == "circle" then x += d[2] + d[4] / 2; y += d[3] + d[5] / 2; pink += 1 end end; return pink, x / pink, y / pink end
+      store_with({ guard = 25, not_aiming = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("about to shoot a guard") then break end end; go(36); check(not X.fired_at and has("told once more"), "they don't aim yet: no shot, told once more: " .. list()); X.not_aiming = nil; go(6); check(X.fired_at ~= nil and has("aiming already: true"), "and as soon as they do: the shot") end
     store_with({ guard = 25, quits = true }); X.panel, X.tape = nil, nil; go(20); menu(true); check(ROB_ROW() == nil, "one who gave up: nobody to take out"); menu(false)
     store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; X.quits = true; go(120); check(not X.fired_at and not X.down and X.safe == false and has("that guard gave up, no shot") and has("0 guards down, 1 gave up"), "gives up when a gun comes out: no shot: " .. list())
   end
@@ -1370,10 +1391,10 @@ do
   X = nil; PROMPT_MEMORY, GRAB_RUN = mem, runs
 end
 
--- a bank: a till with a teller at it, who empties it at gunpoint, and the money that comes out
+-- a bank: a till with a teller at it, who is told to empty it, and the money that comes out
 do
   local TELLER, MONEY, was, B = id(240), id(241), {}, { left = 9000, sent = {} }
-  local function did(x) table.insert(B.sent, x) end
+  local function did(x) if x ~= "walks" or B.sent[#B.sent] ~= x then table.insert(B.sent, x) end end
   local function O(name, sig, f) was[name] = N[name]; N[name] = { if N[name] then N[name][1] else sig, f } end
   shopping({ { 2, 9000, 3 } })
   local function here(h) if B.pile and B.pile[h] then return (if B.went then 0.1 else 3) + B.pile[h], 0, 0 end; return if h == PA then 0 elseif h == ME then 1 elseif h == TELLER or h == MONEY then (if h == MONEY and B.went then 0.8 else 3) else 0, 0, 0 end
@@ -1386,30 +1407,32 @@ do
   O("PED::IS_PED_HUMAN", "h->b", function() return true end); O("PED::IS_PED_INCAPACITATED", "h->b", function() return false end); O("PED::IS_PED_FATALLY_INJURED", "h->b", function() return false end)
   O("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", function() return "CIVMALE" end); O("PED::_GET_PED_ROLE", "h->u32", function() return 0 end); O("WEAPON::IS_PED_ARMED", "", function() return false end)
   O("WEAPON::GET_BEST_PED_WEAPON", "h,b,b->u32", function() return 0xA001 end); O("WEAPON::SET_CURRENT_PED_WEAPON", "", function(h, w) assert(h == PA); did(if w == 0xA001 then "draw" else "away") end)
-  O("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", function(h, on) assert(h == TELLER or h == PA); if h == TELLER then B.still = on end end)
-  O("TASK::TASK_SHOOT_WITH_WEAPON", "h,buf->", function(p, b) assert(p == PA and buffer.readu32(b, 0) == 0 and buffer.readstring(b, 4, 16) == TELLER, "only aiming, never a shot"); did("aim") end)
-  O("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", function() return 0 end)
+  O("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", function(h, on) assert(h == TELLER or h == PA); if h == TELLER then B.still = on else B.deaf = on end end)
+  O("TASK::TASK_SHOOT_WITH_WEAPON", "h,buf->", function() error("no gun at anyone here") end)
+  O("TASK::TASK_GO_STRAIGHT_TO_COORD", "", function(p) assert(p == PA); did("walks"); B.went = true end)
+  local down; O("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", function(a, b) local x, y, z = string.unpack("<fff", a); local x2, y2, z2 = string.unpack("<fff", b); down = if x == x2 and y == y2 and z2 < z then { x, y, -1 } else nil; return 9 end)
+  O("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->i32", function(_, h, to) buffer.writei32(h, 0, if down then 1 else 0); if down then for k = 1, 3 do buffer.writef32(to, k * 4 - 4, down[k]) end end; return 2 end)
   O("ENTITY::_GET_LEFTOVER_LOOT_CASH_AMOUNT", "h->i32", function() return 9000 end); O("ENTITY::IS_ENTITY_ATTACHED", "h->b", function() return false end); O("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", function() return false end); O("PED::_CAN_PED_PICK_UP_ENTITY", "h,h->b", function() return true end)
   O("ENTITY::_GET_CARRIABLE_ENTITY_CARRY_TYPE", "h->i32", function() return 0 end); O("ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY", "h,buf,buf->", function() end); O("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_OBJECT", "h->i32", function() return -1 end)
   O("STREAMING::REQUEST_ANIM_DICT", "u32->", function() end); O("STREAMING::HAS_ANIM_DICT_LOADED", "u32->b", function() return true end); O("TASK::PLAY_ENTITY_SCRIPTED_ANIM", "h,buf->", function() did("reaches") end); O("TASK::TASK_TURN_PED_TO_FACE_COORD", "h,v3,i32->", function() end); O("STREAMING::DOES_ANIM_DICT_EXIST", "u32->b", function() return false end)
   O("ENTITY::GET_ENTITY_MODEL", "h->u32", function(h) return if h == MONEY or (B.pile and B.pile[h]) then 0x171950A2 else 0 end); O("ENTITY::_GET_OBJECT_ITEM_HASH", "h->i32", function() return B.item or 0 end); O("ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT", "h,u32->h", function(h) return if B.bag then id(242) else id(0) end)
   O("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", function() end); O("ENTITY::DELETE_ENTITY", "buf->", function(b) if B.pile then B.pile[buffer.readstring(b, 0, 16)] = nil; B.gone = (B.gone or 0) + 1; did("takes"); return end; assert(buffer.readstring(b, 0, 16) == MONEY); did("takes"); B.taken = true end)
-  O("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "", function(p, m, s, k, i, a, b, how) if p == PA then assert(m == 2 and k == 2 and (a == MONEY or B.pile[a]), "only the money"); did("collects"); B.went = true; B.asks = (B.asks or 0) + 1; if B.asks >= (B.bag_at or 1) then B.bag = true end; return end; if B.stubborn then did("asked"); return end; assert(p == TELLER and m == 1 and k == 2 and i == 0 and how ~= 0, "nobody grabs the teller"); did("empties"); B.at = NOW_TICK() + 90 end)
+  O("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "", function(p, m, s, k, i, a, b, how) if p == PA then assert(m == 2 and k == 2 and (a == MONEY or B.pile[a]), "only the money"); did("collects"); assert(B.went, "walks by themselves"); B.asks = (B.asks or 0) + 1; if B.asks >= (B.bag_at or 1) then B.bag = true end; return end; if B.stubborn then did("asked"); return end; assert(p == TELLER and m == 1 and k == 2 and i == 0 and how ~= 0, "nobody grabs the teller"); did("empties"); B.at = NOW_TICK() + 90 end)
   O("TASK::_STUFF_ROBBERY_ITEM_FROM_OBJECT", "", function(p, s, k, i, what) assert(p == PA and k == 2 and what == MONEY); did("collects"); B.gets = NOW_TICK() + 60 end)
   local function bgo(n) for _ = 1, n do if B.at and NOW_TICK() >= B.at then B.at = nil; W.shop[1][2] = 0; B.out = true end; if B.gets and NOW_TICK() >= B.gets then B.gets = nil; B.taken = true end; run(1 / 30) end end
   hold(true); check(ROB_ROW() == "EMPTY THE TILLS", "a store with tills alone: said so"); l1(); hold(false); bgo(700)
-  check(table.concat(B.sent, " ") == "empties draw aim away collects reaches takes" and has("someone is at it: at gunpoint") and (has("emptied it") or has("money lies there")) and has("bundles taken in one grab, 5000 in all") and B.still == false, "at gunpoint they empty it, nobody is touched, and the money is collected: " .. table.concat(B.sent, " "))
+  check(table.concat(B.sent, " ") == "empties walks collects reaches takes" and B.deaf == false and has("bundles taken in one grab, 5000 in all") and B.still == false, "they empty it when told, nobody is touched, and the money is collected: " .. table.concat(B.sent, " "))
   check(has("1 emptied"), "and that is all of it")
-  B = { left = 9000, sent = {}, stubborn = true }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(90); check(has("someone is at it: at gunpoint"), "one who is slow"); B.out = true; bgo(120)
-  check(string.find(table.concat(B.sent, " "), "collects reaches takes", 1, true) and has("money lies there, that first") and W.shop[1][2] == 9000, "a bundle lies there: that at once, the till isn't empty yet: " .. table.concat(B.sent, " ")); bgo(200)
+  B = { left = 9000, sent = {}, stubborn = true }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(90); check(B.deaf == true and not has("till 0 is next"), "one who is slow: waited for, and nobody interrupts your partner"); B.out = true; bgo(120)
+  check(string.find(table.concat(B.sent, " "), "walks collects reaches takes", 1, true) and W.shop[1][2] == 9000, "a bundle lies there: that at once, the till isn't empty yet: " .. table.concat(B.sent, " ")); bgo(200)
   B = { left = 9000, sent = {}, stubborn = true }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(1100); check(has("didn't empty it") and B.still == false and not string.find(table.concat(B.sent, " "), "collects", 1, true) and has("rob: over"), "one who won't: left alone after a while: " .. table.concat(B.sent, " "))
-  B = { sent = {} }; shopping({ { 2, 500, 3 } }); bgo(60); W.shop[1][2] = 0; bgo(3); B.out = true; bgo(60); hold(true); check(ROB_ROW() == "COLLECT THE MONEY", "somebody else emptied it: the money lies there"); l1(); hold(false); bgo(300); check(table.concat(B.sent, " ") == "collects reaches takes" and has("bundles taken in one grab, 5000 in all"), "and they get it: " .. table.concat(B.sent, " "))
+  B = { sent = {} }; shopping({ { 2, 500, 3 } }); bgo(60); W.shop[1][2] = 0; bgo(3); B.out = true; bgo(60); hold(true); check(ROB_ROW() == "COLLECT THE MONEY", "somebody else emptied it: the money lies there"); l1(); hold(false); bgo(300); check(table.concat(B.sent, " ") == "walks collects reaches takes" and has("bundles taken in one grab, 5000 in all"), "and they get it: " .. table.concat(B.sent, " "))
   O("PED::_IS_PED_INTIMIDATED", "h->b", function(h) return h == TELLER and B.quits == true end); O("PED::IS_PED_FLEEING", "h->b", function() return false end); O("TASK::IS_PED_CUFFED", "h->b", function() return false end)
   O("PED::_GET_PED_ROLE", "h->u32", function(h) return if h == TELLER and B.guard then 0x771B9F1D else 0 end)
   B = { left = 9000, sent = {}, guard = true }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(300); check(has("a guard stands at it, left alone") and not string.find(table.concat(B.sent, " "), "empties", 1, true), "a guard is no teller: " .. table.concat(B.sent, " "))
   B = { left = 9000, sent = {}, guard = true, quits = true }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(700); check(has("a guard who gave up") and string.find(table.concat(B.sent, " "), "empties.*takes") ~= nil, "one who gave up can empty it as well: " .. table.concat(B.sent, " "))
   B = { sent = {}, pile = { [id(210)] = 0 }, bag = true }; shopping({ { 2, 500, 3 } }); W.shop[1][2] = 0; bgo(60); local nothing, tell = N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"][2], N["SHAPETEST::GET_SHAPE_TEST_RESULT"]
-  O("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", "h,buf->", function() did("around") end); N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"][2] = function() return 9 end; O("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->i32", function(_, h, to) buffer.writei32(h, 0, 1); buffer.writef32(to, 0, 50); return 2 end)
+  O("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", "h,buf->", function() did("around"); B.went = true end); N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"][2] = function() return 9 end; O("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->i32", function(_, h, to) buffer.writei32(h, 0, 1); buffer.writef32(to, 0, 50); return 2 end)
   hold(true); l1(); hold(false); bgo(500); check(not B.gone and string.find(table.concat(B.sent, " "), "around", 1, true) and has("is behind something and there is no way around"), "money behind a wall stays there: " .. table.concat(B.sent, " "))
   B = { left = 9000, sent = {} }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(30); check(string.find(table.concat(B.sent, " "), "^empties") ~= nil and W.shop[1][2] == 9000, "no clear line to them: told all the same, and at once: " .. table.concat(B.sent, " ")); bgo(400); check(W.shop[1][2] == 0, "and they do it")
   N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"][2] = nothing; N["SHAPETEST::GET_SHAPE_TEST_RESULT"] = tell
@@ -1420,6 +1443,13 @@ do
     check(B.gone == 12 and grabs >= 4 and three >= 1, "two or three at a time, one pile after the other: " .. table.concat(B.sent, " "))
     B = { sent = {}, pile = piles(), bag_at = 3 }; shopping({ { 2, 500, 3 } }); W.shop[1][2] = 0; bgo(60); hold(true); l1(); hold(false); local from, first = NOW_TICK(), nil; for _ = 1, 600 do bgo(1); if B.gone and not first then first = NOW_TICK() - from end end
     check(first ~= nil and first < 30 * 3.5 and B.bag == true, "no bag yet: the money doesn't wait for it, and it is asked for: " .. tostring(first))
+  end
+  O("ENTITY::_REMOVE_ALL_NO_COLLISION_ENTITIES", "h->", function(h) assert(h == PA) end); O("WEAPON::_ENABLE_WEAPON_SELECTION_FOR_PED", "h,b->", function(h) assert(h == PA) end)
+  do -- somebody stands on the nearest place, the till beside them has nobody at it, and the first is still being emptied
+    B = { left = 9000, sent = {}, stubborn = true }; shopping({ { 2, 9000, 3 }, { 2, 500, 9 } }); hold(true); l1(); hold(false); bgo(150)
+    check(has("asked") or string.find(table.concat(B.sent, " "), "asked", 1, true) ~= nil, "told"); check(not has("thing 1 is next") and not has("till 1 is next") and B.deaf == true, "nobody's till waits while others empty theirs")
+    MOD_MENU("rob", false); rgo(5); check(B.deaf == false, "switched off: they can be interrupted again"); MOD_MENU("rob", true)
+    B = { left = 9000, sent = {}, stubborn = true }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(60); check(B.deaf == true and store.order_runs == "yes", "an order runs: noted"); start("keep settings"); bgo(5); check(B.deaf == false and store.order_runs == "no" and has("reacts to things again"), "the mod was taken out in the middle of it: put right the next time")
   end
   for n in was do N[n] = was[n] end; S_DONE = true
 end

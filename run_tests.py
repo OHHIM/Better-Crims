@@ -27,4 +27,8 @@ out = pathlib.Path(tempfile.mkdtemp())
 exe = out / "checks"
 subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", *os.environ.get("CXXFLAGS", "").split(), "-DBETTER_CRIMS_TEST", str(here / "src/better_crims.cpp"),
     f"-I{here / 'vise/kit'}", *(f"-I{luau}/{d}/include" for d in ("VM", "Compiler", "Common")), f"-L{build}", "-lLuau.Compiler", "-lLuau.Ast", "-lLuau.Bytecode", "-lLuau.VM", "-lLuau.Common", "-lpthread", "-o", str(exe)], check=True)
+memory = out / "memory" # this one has a pretend game of its own
+subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-g", "-w", *os.environ.get("CXXFLAGS", "").split(), str(here / "tests/partner_memory.cpp"), f"-I{here / 'vise'}", "-o", str(memory)], check=True)
+if subprocess.run([str(memory)]).returncode:
+    sys.exit(1)
 sys.exit(subprocess.run([str(exe), str(out / "all.luau")]).returncode)

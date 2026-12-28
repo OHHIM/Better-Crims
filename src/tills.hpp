@@ -1,7 +1,7 @@
-// Money from tills without a hand on anyone. Whoever stands at a till is held at gunpoint and empties it themselves, the way the game's own
+// Money from tills without a hand on anyone. Whoever stands at a till is told to empty it and does so themselves, the way the game's own
 // scripts have cashiers do it (_STUFF_ROBBERY_ITEM_FOR_PED for the cashier, mode 1, e2da123d f_c871), and your partner collects what comes
 // out. What others got out of a till, for you or by themselves, is collected too, after everything else.
-constexpr double TILL_ROUND = 3, AIM_FROM = 7, TELLER_TIME = 25, GRAB_FROM = 1.5, ONE_PILE = 0.7, BAG_WAIT = 1; // metres, seconds
+constexpr double TILL_ROUND = 3, TELLER_TIME = 25, GRAB_FROM = 1.5, ONE_PILE = 0.7, BAG_WAIT = 1; // metres, seconds
 // The bundles the tellers of a bank put down: seen in game, of a till with 18000 two of 5000 and then four of 2000.
 constexpr std::pair<u32, int> BUNDLES[] = {{0x171950A2, 5000}, {0x30122F21, 2000}};
 constexpr u32 MARKED_BILLS[] = {0x38AA25DF, 0x0E75D177, 0x20B875FC, 0x4D394EFD, 0xFAEF2A6A}; // the first is what the game's scripts give when they give one
@@ -45,6 +45,7 @@ static void sync_tills()
     const int left = left_in(site, {TILL, till});
     const bool ours = S.robbing && S.robbing->now && *S.robbing->now == Thing{TILL, till};
     std::vector<Handle> around = props_near(till_place(site, till), TILL_ROUND);
+    std::erase_if(around, [](const Handle& h) { return !exists(h); }); // what was taken is still found for a moment, and was noted again each time (seen in game)
     if (t.left < 0)
         t.left = t.full = left;
     if (left < t.left && !ours)
@@ -154,7 +155,49 @@ static void take_money(Handle partner, const Spot3& at)
     say(fmt("tills: %d of %d bundles taken in one grab, %d in all, waiting for a bag: %d, on them: %s", many, static_cast<int>(near.size()), worth, static_cast<int>(r.owed.size()), on_them(partner).c_str()));
 }
 
-// They go to what lies there, first with the game's own task, which also takes a bag out, and on foot when that doesn't get them there.
+// Where to stand for something on a counter: on the floor they are on, within reach, with nothing in between, nobody there, and as near to
+// them as can be. The game's own task ended at once and left them standing, and its ways end at the wrong side of a counter (seen in game).
+static std::optional<Spot3> stand_for(Handle partner, const Spot3& at)
+{
+    const Spot3 from = place_of(partner);
+    const float floor_z = from[2] - 1;
+    std::vector<Spot3> people;
+    for (const Handle& someone : things_near(partner, std::min(flat(from, at) + 2, 25.0), 1))
+        if (someone != partner)
+            if (const Spot3 p = place_of(someone); flat(p, at) < 2)
+                people.push_back(p);
+    std::optional<Spot3> best;
+    double least = 0;
+    for (int i = 0; i < 24; i++) {
+        const double out = i % 2 ? 1.05 : 0.75, turn = i / 2 * 0.5235987756;
+        const float x = static_cast<float>(at[0] + std::cos(turn) * out), y = static_cast<float>(at[1] + std::sin(turn) * out);
+        const auto floor = floor_under(partner, x, y, floor_z + 0.5F, 1);
+        if (!floor || std::fabs(*floor - floor_z) > 0.35F)
+            continue;
+        const float up = *floor + 1.35F;
+        if (const auto hit = ray(partner, {x, y, up, 0}, {at[0], at[1], up, 0}); hit && flat(hit->at, at) > 0.3)
+            continue;
+        const Spot3 to = {x, y, *floor, 0};
+        if (std::any_of(people.begin(), people.end(), [&](const Spot3& p) { return flat(p, to) < 0.55; }))
+            continue;
+        const double way = flat(from, to) + (ray(partner, {from[0], from[1], from[2] + 0.2F, 0}, {x, y, *floor + 1.2F, 0}) ? 8 : 0);
+        if (!best || way < least)
+            best = to, least = way;
+    }
+    return best;
+}
+// Straight there when nothing solid is in the way: then nobody makes them go around. Else along the game's way.
+static void walk_to(Handle partner, const Spot3& to)
+{
+    const Spot3 from = place_of(partner);
+    const bool open = flat(from, to) < 12 && std::fabs(from[2] - 1 - to[2]) < 0.4 && !ray(partner, {from[0], from[1], from[2] + 0.4F, 0}, {to[0], to[1], to[2] + 1.4F, 0}) && !ray(partner, {from[0], from[1], from[2] - 0.55F, 0}, {to[0], to[1], to[2] + 0.45F, 0});
+    if (open)
+        walk_straight(partner, to, S.robbing->rush);
+    else
+        follow_route(partner, to);
+}
+
+// They walk to what lies there. The game's own task is only asked for the bag it takes out.
 // True while that goes on.
 static bool collect_loose(Handle partner)
 {
@@ -186,10 +229,10 @@ static bool collect_loose(Handle partner)
             return done();
         }
         if (one == S.loose.end() || !exists(one->what)) {
-            say("tills: that bundle is gone, somebody else has it");
+            say(fmt("tills: that bundle is gone, you are %.1f m from your partner", apart(player_ped(), partner)));
             return done();
         }
-        r.doing = fmt("going to the money, %d bundles lie there", static_cast<int>(std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && !l.given_up; })));
+        r.doing = fmt("going to the money at till %d, %d bundles lie there", one->till, static_cast<int>(std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && !l.given_up; })));
         const Spot3 from = place_of(partner), at = place_of(one->what);
         const double way = flat(from, at);
         const bool close = way < GRAB_FROM && std::fabs(at[2] - from[2]) < 1.6, reach = close && in_the_open(partner, at);
@@ -210,9 +253,9 @@ static bool collect_loose(Handle partner)
         // The game's task takes a bag out as well. The money doesn't wait for that, only the last of it: without a bag it would be lost.
         const bool last = !being_emptied(r.site) && std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && !l.given_up; }) <= 3;
         const bool bag = on_back(partner);
-        if (!bag && !robs_now(partner) && r.bag_asks < 6 && S.clock - r.asked_bag > 1.5) { // it can be over at once, right after the gun was put away
+        if (reach && !bag && !robs_now(partner) && r.bag_asks < 6 && S.clock - r.asked_bag > 1.5) {
             r.bag_asks++, r.asked_bag = S.clock;
-            say(fmt("tills: no bag on their back and the game's task is over, asked again (%d)", r.bag_asks));
+            say(fmt("tills: no bag on their back, asked for one (%d)", r.bag_asks));
             call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, TILL, one->till, one->what, Handle{}, 0u, pace(), false});
         }
         if (reach && (bag || S.clock - r.in_reach > (last ? 8 : BAG_WAIT))) {
@@ -228,10 +271,18 @@ static bool collect_loose(Handle partner)
                     l.given_up = true;
             return done();
         }
-        if (r.collects == 0 && since > 10)
-            r.collects = 1, r.walk_money = 0, call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
-        if (r.collects == 1 && S.clock >= r.walk_money)
-            r.walk_money = S.clock + 2.5, follow_route(partner, at);
+        if (!reach && S.clock >= r.walk_money && (bag || !robs_now(partner) || since > 2)) { // or a bag is just coming out
+            const bool stands = call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3;
+            if (stands || r.walk_money == 0) {
+                r.stand_at = stand_for(partner, at);
+                if (r.stand_at)
+                    walk_to(partner, *r.stand_at);
+                else
+                    follow_route(partner, at);
+                say(fmt("tills: %s, %.1f m to walk", r.stand_at ? "a place to stand at the money" : "no place to stand found, the game's way there", flat(from, r.stand_at ? *r.stand_at : at)));
+            }
+            r.walk_money = S.clock + 1;
+        }
         return true;
     }
     if (on_back(partner) && loose_here(r.site) && room_for(partner) == 0) { // no more fits: it is handed over first, and the rest goes into the next one
@@ -244,25 +295,11 @@ static bool collect_loose(Handle partner)
             best = &l;
     if (!best)
         return false;
-    r.collecting = best->what, r.collect_from = S.clock, r.collects = 0, r.grab_from = r.in_reach = NEVER, r.asked_bag = S.clock, r.bag_asks = 0;
+    r.collecting = best->what, r.collect_from = S.clock, r.walk_money = 0, r.grab_from = r.in_reach = NEVER, r.bag_asks = 0;
     for (const u32 dictionary : dictionaries_of(AT_RECORDER.sets[0]))
         call("STREAMING::REQUEST_ANIM_DICT", "u32->", {dictionary});
     say(fmt("tills: to the money at till %d, %.1f m away, item %08X", best->till, apart(partner, best->what), best->item));
-    if (on_back(partner) || !robs_now(partner) || apart(partner, best->what) > GRAB_FROM) // else they are taking a bag out: a new order would begin that again
-        call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, TILL, best->till, best->what, Handle{}, 0u, pace(), false});
     return true;
-}
-
-static void end_teller(Handle partner)
-{
-    Robbing& r = *S.robbing;
-    if (!r.teller)
-        return;
-    if (exists(partner)) {
-        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
-        call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, UNARMED, true, 0, false, false, 4});
-    }
-    r.teller.reset();
 }
 
 static bool money_lies(u32 site)
@@ -323,46 +360,21 @@ static void let_tellers_go()
             call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {told.who, false});
 }
 
-// Until the first money lies there, the nearest of them is held at gunpoint: no shot, no hand on them. True while that goes on.
-static bool hold_teller(Handle my_ped, Handle partner)
+// Nothing lies there yet: close to the till that is being emptied, so that they are there when it does.
+static void wait_at_till(Handle partner)
 {
-    (void)my_ped;
     Robbing& r = *S.robbing;
-    if (!r.teller)
-        return false;
-    Teller& t = *r.teller;
-    const int left = left_in(r.site, {TILL, t.till});
-    const bool there = alive(t.who) && !is_down(t.who);
-    const double since = S.clock - t.since;
-    if (money_lies(r.site) || left == 0 || !there || since > (t.step == 0 ? 5 : TELLER_TIME)) {
-        say(fmt("tills: no gun at the one at till %d any more: %s, %d left in it", t.till, money_lies(r.site) ? "money lies there, that first" : left == 0 ? "it is empty" : !there ? "they are gone" : t.step == 0 ? "no clear line" : "long enough", left));
-        r.held_up = true, r.till_done = S.clock;
-        end_teller(partner);
-        return false;
-    }
-    const Spot3 from = place_of(partner), at = place_of(t.who);
-    if (t.step == 0) {
-        r.doing = "going to the one at the till";
-        Spot3 before = at;
-        const double way = flat(from, at);
-        for (int i = 0; i < 2; i++)
-            before[i] = static_cast<float>(way < 1 ? from[i] : at[i] + (from[i] - at[i]) * 0.6 / way);
-        if (way > AIM_FROM || (way >= 1 && struck(partner, from, before, 1.2))) { // over the counter
-            if (S.clock >= t.next)
-                t.next = S.clock + 1.5, follow_route(partner, before);
-            return true;
-        }
-        const u32 gun = static_cast<u32>(call("WEAPON::GET_BEST_PED_WEAPON", "h,b,b->u32", {partner, false, false}).i());
-        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
-        t.armed = gun != 0 && gun != UNARMED;
-        if (t.armed)
-            call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, gun, true, 0, false, false, 0});
-        t.step = 1, t.since = S.clock, t.next = 0;
-        say(fmt("tills: till %d, %d in it, someone is at it: at gunpoint from %.1f m, a gun: %s", t.till, left, way, tf(t.armed)));
-        return true;
-    }
-    r.doing = fmt("holding the one at the till at gunpoint, %d left in it", left);
-    if (t.armed && S.clock >= t.next)
-        t.next = S.clock + 4.5, aim_at(partner, t.who, false);
-    return true;
+    r.doing = "waiting for the next money from the tills";
+    if (S.clock < r.next_wait)
+        return;
+    r.next_wait = S.clock + 1.5;
+    std::optional<Spot3> best;
+    const Spot3 from = place_of(partner);
+    for (const auto& [till, told] : r.tellers)
+        if (left_in(r.site, {TILL, till}) > 0 && !r.skipped.count({TILL, till}))
+            if (const Spot3 at = till_place(r.site, till); !best || flat(from, at) < flat(from, *best))
+                best = at;
+    if (best && flat(from, *best) > 2 && call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3)
+        if (const auto stand = stand_for(partner, *best))
+            walk_to(partner, *stand);
 }

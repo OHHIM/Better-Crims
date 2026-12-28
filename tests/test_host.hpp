@@ -202,6 +202,7 @@ std::string fov_seen() { return ""; }
 std::string swings_start() { return ""; }
 void swings_for(u64, u32) {}
 Swings swings() { return {}; }
+std::string together() { return "off"; }
 static std::vector<page::Tab> g_pages;
 static std::vector<page::Event> g_page_events;
 void page_give(std::vector<page::Tab> tabs, bool, bool) { g_pages = tabs; lua_pushinteger(L, static_cast<int>(tabs.size())); lua_setglobal(L, "PAGES"); }
@@ -235,6 +236,7 @@ bool icon(const char* name, double x, double y, double w, double h, const Color&
 void text(const std::string& t, double x, double y, double size, const Color& c) { kit("text", false); lua_pushstring(L, t.c_str()); numbers({x, y}); lua_newtable(L); lua_pushnumber(L, size); lua_setfield(L, -2, "size"); color(c); lua_setfield(L, -2, "color"); run_lua(4, 0); }
 double cap_size(double cap) { kit("cap_size", true); lua_pushnumber(L, cap); run_lua(1, 1); const double v = lua_tonumber(L, -1); lua_pop(L, 1); return v; }
 void plain(const std::string& t, double left, double top, double size, const Color& c) { text(t, left, top, size, c); }
+void banner(const std::string& t, double y, const Color& c) { text(t, width() / 2, y, 17, c); }
 void label(const std::string& t, double left, double top, double size) { text(t, left, top, size, {249, 249, 249, 1}); }
 double hint(const char* picture, const std::string& t, bool disabled, double right, double top)
 {
