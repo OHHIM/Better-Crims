@@ -6,7 +6,7 @@ Everything since 1.12.27. Tested in Darner with VISE 1.2.0. The last changes to 
 
 New:
 
-- Glow on the guard: the guards your partner takes out glow pink until they are down. In focus mode they should lose the game's blue, so the pink shows. Off until you turn it on.
+- Glow on the guard: the guards your partner takes out glow pink until they are down. In focus mode they are still the game's blue. Off until you turn it on.
 - Passenger seat: at a locked car your partner uses a key cloner or a slim jim, and you finish the prompt. The order in the menu becomes Cancel Unlock while they work.
 - The version is in the Debug section of the settings.
 

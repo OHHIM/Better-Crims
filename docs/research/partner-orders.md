@@ -495,4 +495,4 @@ Game 1.0.2.1, VISE 0.9.9. Findings by version, oldest first: later entries corre
 - TASK_SHOOT_WITH_WEAPON takes a person at +0x04, or a place at +0x30 with +0x04 empty. Bones for a place: knees 55120 and 43312, feet 45454 and 33646, hands 34606 and 22798, elbows 53675 and 54187.
 - TASK_COMBAT_PED: the game picks the target.
 - The angle of the gameplay camera is in radians.
-- Read from code, not seen in the game yet: config flag 844 keeps a person out of the colour of focus mode. The lock-on reads it too.
+- Seen in the game: config flag 844 does not take the blue of focus mode off a person. The lock-on reads it too (read from code).
