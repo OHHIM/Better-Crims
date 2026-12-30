@@ -7,7 +7,7 @@
 // Included by better_crims.cpp: it uses what is there for the robbery.
 
 constexpr double GUARD_IN_STORE = 40, GUARD_SHOT = 14, GUARD_BREAK = 0.5; // metres: from you, and from how far your partner shoots; seconds
-constexpr double FIRES_AFTER = 0.25, SHOT_TAKES = 0.85; // from the order to the shot, seen in game: 0.83, 0.89, 0.93 // seconds from the order to fire to the shot, when all goes well
+constexpr double FIRES_AFTER = 0.25, SHOT_TAKES = 0.35; // from the order to the shot, seen in game with the forced shot: 0.10 to 0.42, once 0.71
 constexpr double WARN_FIRST = 1.5, WARN_NEXT = 0.9; // seconds from the sign to the shot: the first guard, and once it is loud anyway
 constexpr int SAFE_DOOR = 5, PANEL = 7, RECORDER = 3, CAMERA = 0; // kinds of fixture
 constexpr u32 DOOR_UNLOCK = 0x9C51E8D3, PANEL_OFF = 0xDB47C986, TAPE_OUT = 0x1D86007E; // doorunlock, turnoffalarmpanel, removetape
@@ -713,33 +713,100 @@ static bool in_store(u32 site, Handle someone)
     return std::any_of(things.begin(), things.end(), [&](const Spot3& t) { return flat(at, t) < 12 && std::fabs(at[2] - t[2]) < 6; });
 }
 
-// For a store without a panel or recorder: the guard you marked, or else the one nearest to your partner.
-static std::optional<Handle> guard_to_shoot(u32 site, Handle my_ped, Handle partner)
+// Their gun is out: as much as can be seen of who is armed.
+static bool gun_out(Handle someone) { return call("WEAPON::IS_PED_ARMED", "h,i32->b", {someone, 4}).yes(); }
+
+// The same room: a store can have more than one. When the game knows no room for one of them, it counts as the same.
+static bool one_room(Handle a, Handle b)
 {
-    std::optional<Handle> best;
-    double least = 0;
-    bool best_marked = false;
+    const u32 here = call("INTERIOR::GET_ROOM_KEY_FROM_ENTITY", "h->u32", {a}).u(), there = call("INTERIOR::GET_ROOM_KEY_FROM_ENTITY", "h->u32", {b}).u();
+    return here == 0 || there == 0 || here == there;
+}
+
+static bool is_marked(Handle someone, const std::vector<u32>& marks)
+{
+    if (marks.empty())
+        return false;
+    alignas(16) Handle one = someone;
+    u32 id = 0;
+    const u64 ped = host::run(S.image + PED_OF, reinterpret_cast<uintptr_t>(&one));
+    return ped != 0 && peek(ped + 0x9C, &id, 4) && std::find(marks.begin(), marks.end(), id) != marks.end();
+}
+
+// For a store without a panel or recorder: the guards in the room you are in, and which of them your partner takes. The one you marked
+// first, then those with a gun in their hands, then the nearest. Half of them, one more when they are odd: the others are yours, and stay
+// yours when you give the order again.
+struct Choice { std::vector<Handle> theirs, standing; int all = 0, yours = 0; };
+static Choice choose_guards(u32 site, Handle my_ped, Handle partner)
+{
+    struct One { Handle who; double way; bool marked, armed; };
+    std::vector<One> up;
     std::vector<u32> marks;
+    int down = 0, done = 0;
     bool asked = false;
     for (const Handle& someone : things_near(my_ped, GUARD_IN_STORE, 1)) {
-        if (someone == my_ped || someone == partner || !alive(someone) || !call("PED::IS_PED_HUMAN", "h->b", {someone}).yes() || !is_guard(someone) || is_down(someone) || gave_up(someone) || !in_store(site, someone) || (S.securing && S.securing->wounded.count(someone.lo ^ someone.hi)))
+        if (someone == my_ped || someone == partner || !call("PED::IS_PED_HUMAN", "h->b", {someone}).yes() || !is_guard(someone) || !in_store(site, someone) || !one_room(my_ped, someone))
+            continue;
+        if (!alive(someone) || is_down(someone)) {
+            down++, done += S.put_down.count(someone.lo ^ someone.hi) ? 1 : 0;
+            continue;
+        }
+        if (gave_up(someone))
             continue;
         if (!asked)
             asked = true, marks = marked_ones(my_ped);
-        bool marked = false;
-        if (!marks.empty()) {
-            alignas(16) Handle one = someone;
-            u32 id = 0;
-            if (const u64 ped = host::run(S.image + PED_OF, reinterpret_cast<uintptr_t>(&one)); ped != 0 && peek(ped + 0x9C, &id, 4))
-                marked = std::find(marks.begin(), marks.end(), id) != marks.end();
-        }
-        const double way = apart(partner, someone);
-        if (!best || (marked && !best_marked) || (marked == best_marked && way < least))
-            best = someone, least = way, best_marked = marked;
+        up.push_back({someone, apart(partner, someone), is_marked(someone, marks), gun_out(someone)});
     }
-    if (best)
-        status("secure guard", fmt("%.0f m from your partner, %s, %d marked in all", least, best_marked ? "marked by you" : "the nearest", static_cast<int>(marks.size())));
+    std::sort(up.begin(), up.end(), [](const One& a, const One& b) { return a.marked != b.marked ? a.marked : a.armed != b.armed ? a.armed : a.way < b.way; });
+    Choice c;
+    c.all = static_cast<int>(up.size()) + down;
+    const int most = std::clamp((c.all + 1) / 2 - done, 0, static_cast<int>(up.size()));
+    for (int i = 0; i < most; i++)
+        c.theirs.push_back(up[i].who);
+    c.yours = static_cast<int>(up.size()) - most;
+    for (const One& one : up)
+        c.standing.push_back(one.who);
+    if (most > 0)
+        status("secure guard", fmt("%.0f m from your partner, %s%s, %d marked in all; %d guards in this room, %d for your partner", up[0].way, up[0].marked ? "marked by you" : "the nearest", up[0].armed ? " with a gun in their hands" : "", static_cast<int>(marks.size()), c.all, most));
+    return c;
+}
+
+// Of the guards they chose: the next one still on their feet.
+static bool still_theirs(Handle guard) { return alive(guard) && !is_down(guard) && !gave_up(guard) && !S.securing->wounded.count(guard.lo ^ guard.hi); }
+static std::optional<Handle> next_guard(Handle my_ped, Handle partner)
+{
+    std::optional<Handle> best;
+    double least = 0;
+    bool best_marked = false, best_armed = false;
+    const std::vector<u32> marks = marked_ones(my_ped);
+    for (const Handle& someone : S.securing->chosen) {
+        if (!still_theirs(someone))
+            continue;
+        const double way = apart(partner, someone);
+        const bool marked = is_marked(someone, marks), armed = gun_out(someone);
+        if (!best || (marked != best_marked ? marked : armed != best_armed ? armed : way < least))
+            best = someone, least = way, best_marked = marked, best_armed = armed;
+    }
     return best;
+}
+
+// Someone else between your partner and a guard: nobody is shot through.
+static bool in_the_line(Handle partner, Handle guard)
+{
+    const Spot3 from = place_of(partner), to = place_of(guard);
+    const double way = flat(from, to);
+    if (way < 0.5)
+        return false;
+    for (const Handle& someone : things_near(partner, way + 0.5, 1)) {
+        if (someone == partner || someone == guard || !alive(someone) || is_down(someone))
+            continue;
+        const Spot3 at = place_of(someone);
+        const double x = double(at[0]) - from[0], y = double(at[1]) - from[1], ax = (double(to[0]) - from[0]) / way, ay = (double(to[1]) - from[1]) / way;
+        const double along = x * ax + y * ay, beside = std::fabs(x * ay - y * ax), height = from[2] + (double(to[2]) - from[2]) * along / way;
+        if (along > 0.2 && along < way - 0.2 && beside < 0.45 && std::fabs(at[2] - height) < 1.2)
+            return true;
+    }
+    return false;
 }
 
 // A guard in the back who would see it. Everyone near is in the log once: who counts was read from the game's data, not seen yet.
@@ -747,11 +814,12 @@ static std::optional<Handle> guard_here(Handle my_ped, Handle partner)
 {
     Securing& s = *S.securing;
     const Spot3 from = place_of(partner);
+    std::optional<Handle> other; // one without a gun out: only when there is none with
     for (const Handle& someone : things_near(partner, GUARD_NEAR, 1)) {
         if (someone == my_ped || someone == partner || !alive(someone) || !call("PED::IS_PED_HUMAN", "h->b", {someone}).yes())
             continue;
         const u32 group = static_cast<u32>(call("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", {someone}).i()), role = static_cast<u32>(call("PED::_GET_PED_ROLE", "h->u32", {someone}).i());
-        const bool armed = call("WEAPON::IS_PED_ARMED", "h,i32->b", {someone, 4}).yes();
+        const bool armed = gun_out(someone);
         const Spot3 at = place_of(someone);
         const bool guard = is_guard(someone); // nobody else, also not someone with a gun
         const bool down = is_down(someone);
@@ -767,25 +835,81 @@ static std::optional<Handle> guard_here(Handle my_ped, Handle partner)
         const u64 who = someone.lo ^ someone.hi;
         if (s.people.insert(who).second)
             say(fmt("secure: someone %.1f m away: group %08X, role %08X, gun out %s, down %s, %.1f m from what they go to, in sight %s", flat(from, at), group, role, tf(armed), tf(down), to_thing, tf(seen)));
-        if (guard && !down && seen && to_thing < GUARD_FROM_THING && !s.wounded.count(who) && !gave_up(someone))
-            return someone;
+        if (guard && !down && seen && to_thing < GUARD_FROM_THING && !s.wounded.count(who) && !gave_up(someone)) {
+            if (armed)
+                return someone;
+            if (!other)
+                other = someone;
+        }
     }
-    return std::nullopt;
+    return other;
 }
 
-// One shot at the leg. The guard can't be hurt by it: what it does is the game's own way of putting someone out of a fight, alive.
+// Where the shot goes: a knee, a foot, a hand or an elbow, the first that nothing stands before. An order to shoot at a person goes at the
+// middle of them. The numbers are the game's own for its bones; when it gives no place for them, knee height.
+static Spot3 weak_spot(Handle partner, Handle guard)
+{
+    static constexpr std::pair<int, const char*> PARTS[] = {{55120, "the left knee"}, {43312, "the right knee"}, {45454, "the left foot"}, {33646, "the right foot"},
+        {34606, "the left hand"}, {22798, "the right hand"}, {53675, "the left elbow"}, {54187, "the right elbow"}};
+    Securing& s = *S.securing;
+    const Spot3 at = place_of(guard);
+    Spot3 eye = place_of(partner), first{at[0], at[1], at[2] - 0.5F, 0};
+    eye[2] += 0.5F;
+    s.part = "knee height";
+    bool any = false;
+    for (const auto& [bone, name] : PARTS) {
+        const Ret place = call("PED::GET_PED_BONE_COORDS", "h,i32,v3->v3", {guard, bone, Handle{}});
+        Spot3 p{};
+        std::memcpy(p.data(), place.r, 12);
+        if (flat(p, at) > 1.5 || std::fabs(p[2] - at[2]) > 1.5) // not on them: another number in this game
+            continue;
+        if (const auto hit = ray(partner, eye, p); hit && std::hypot(flat(hit->at, p), double(hit->at[2]) - p[2]) > 0.3) {
+            if (!any)
+                any = true, first = p, s.part = name;
+            continue;
+        }
+        s.part = name;
+        return p;
+    }
+    return first;
+}
+// Aims at the guard, or fires one shot at that place. The guard can't be hurt by it: what it does is the game's own way of putting someone
+// out of a fight, alive.
 static void aim_at(Handle partner, Handle guard, bool shoot)
 {
     Buf<0x70> how;
     const auto put = [&](size_t at, auto value) { std::memcpy(how.d + at, &value, sizeof value); };
     put(0, shoot ? 1 : 0), put(0x40, shoot ? 4000 : 5000), put(0x50, 1.0F), put(0x5C, 1);
-    std::memcpy(how.d + 4, static_cast<const void*>(&guard), 16);
-    if (shoot) // how to fire, as the game's scripts always give it (e8bbb61c f_2603f): without one they only aim (seen in game)
+    if (shoot) { // at a place, with how to fire, as the game's scripts give it (e8bbb61c f_2607f): without the second they only aim (seen in game)
+        const Spot3 at = weak_spot(partner, guard);
+        std::memcpy(how.d + 0x30, at.data(), 12);
         put(0x44, 0xC6EE6B4Cu);
+    } else {
+        std::memcpy(how.d + 4, static_cast<const void*>(&guard), 16);
+    }
     call("TASK::TASK_SHOOT_WITH_WEAPON", "h,buf->", {partner, how});
 }
 
-// Where someone is, seen from the camera: how far round to the right, in degrees.
+// How far your partner's body is turned away from a place, in degrees.
+static double turned_off(Handle partner, const Spot3& at)
+{
+    const Spot3 from = place_of(partner);
+    return std::fabs(std::remainder(std::atan2(from[0] - double(at[0]), at[1] - double(from[1])) - call("ENTITY::GET_ENTITY_HEADING", "h->f32", {partner}).f(), 6.283185307)) * 57.29578;
+}
+// The game says they aim, also when it is not at this guard: 132 degrees off it, and the shot went off like that (seen in game).
+constexpr double AIMS_WITHIN = 60;
+static bool aims_at(Handle partner, Handle guard) { return call("PED::_IS_PED_AIMING", "h->b", {partner}).yes() && turned_off(partner, place_of(guard)) < AIMS_WITHIN; }
+
+// They stay in their aim and pull the trigger; a new order to shoot would have them aim all over again (seen in game).
+static void pull_trigger(Handle partner, Handle guard)
+{
+    const Spot3 at = weak_spot(partner, guard), from = place_of(partner);
+    call("TASK::_TASK_FORCE_SHOOT_AT_COORD_WHILE_AIMING", "h,v3,i32,u32,b->", {partner, point(at), 1500, 0u, false});
+    say(fmt("secure: the shot goes at %s, %.1f m away, they face %.0f degrees off it", S.securing->part, flat(at, from), turned_off(partner, at)));
+}
+
+// Where someone is, seen from the camera: how far round to the right, in degrees. The camera's own angle is in radians (0x1B4F1D0), like
+// every other angle in this game: read as degrees the bar was only right while you looked north (seen in game).
 static double turn_from_camera(const Spot3& at, Spot3* eye_at = nullptr)
 {
     const Ret eye = call("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3"), turn = call("CAMERA::GET_FINAL_RENDERED_CAM_ROT", "i32->v3", {2});
@@ -793,7 +917,7 @@ static double turn_from_camera(const Spot3& at, Spot3* eye_at = nullptr)
     std::memcpy(from, eye.r, 16), std::memcpy(angle, turn.r, 16);
     if (eye_at)
         *eye_at = {from[0], from[1], from[2], 0};
-    const double yaw = angle[2] * 0.017453292519943295, x = double(at[0]) - from[0], y = double(at[1]) - from[1];
+    const double yaw = angle[2], x = double(at[0]) - from[0], y = double(at[1]) - from[1];
     return std::atan2(x * std::cos(yaw) + y * std::sin(yaw), y * std::cos(yaw) - x * std::sin(yaw)) * 57.29577951308232;
 }
 static std::string side_of_place(const Spot3& at)
@@ -831,7 +955,7 @@ static void face_guard(Handle partner, Handle guard)
     allow_guns(partner, true), s.calm = false; // until it is over
     call("PED::_CLEAR_PED_COMBAT_STANCE", "h->", {partner});
     secure_step(Securing::GUARD, "about to shoot a guard, " + side_of(guard));
-    s.shooting = Securing::WARN, s.shoot_from = S.clock, s.drawn = s.pressed_on = false, s.shot_at = s.aim_from = NEVER, s.filled = 0, s.aimed_twice = s.aims = false, s.bar_at = NEVER, s.sign_from = S.clock, s.full_at = S.clock + WARN_FIRST - FIRES_AFTER + SHOT_TAKES;
+    s.shooting = Securing::WARN, s.shoot_from = S.clock, s.drawn = s.pressed_on = false, s.shot_at = s.aim_from = NEVER, s.filled = 0, s.aimed_twice = s.aims = s.around = s.been_around = false, s.line_from = s.bar_at = NEVER, s.sign_from = S.clock, s.full_at = S.clock + WARN_FIRST - FIRES_AFTER + SHOT_TAKES;
     if (s.wounded.empty())
         show(fmt("%s is about to shoot the guard %s", player_is() == JASON ? "Lucia" : "Jason", side_of(guard).c_str()));
     turn_to(partner, place_of(guard));
@@ -844,11 +968,18 @@ static void face_guard(Handle partner, Handle guard)
 static void draw_bar()
 {
     Securing& s = *S.securing;
-    if (s.step != Securing::GUARD || !s.guard || !exists(*s.guard))
+    if (s.step != Securing::GUARD || !s.guard || !exists(*s.guard)) {
+        if (S.on["glow"] && s.hunt && s.hunted && exists(*s.hunted) && !S.alert) // on their way: it points at the guard they go to
+            point_out(place_of(*s.hunted), 0);
         return;
+    }
+    if (s.aim_from == NEVER) { // empty until the gun is out and they start aiming
+        s.bar_at = S.clock, s.filled = 0;
+        return point_out(place_of(*s.guard), 0);
+    }
     const double whole = std::max(s.full_at - s.sign_from, 0.1), gone = S.clock - s.sign_from, dt = s.bar_at == NEVER ? 0 : S.clock - s.bar_at;
-    const double to = std::min(gone / whole, s.shot_at != NEVER ? 1 : s.aims ? 0.96 : 0.85);
-    s.bar_at = S.clock, s.filled = std::max(s.filled, std::min(to, s.filled + dt * 2)); // never back, never a jump
+    const double to = s.shot_at != NEVER ? 1 : std::min(gone / whole, s.aims ? 0.96 : 0.85);
+    s.bar_at = S.clock, s.filled = std::max(s.filled, std::min(to, s.filled + dt * (s.shot_at != NEVER ? 8 : 2))); // never back, never a jump
     point_out(place_of(*s.guard), s.filled);
 }
 
@@ -880,42 +1011,82 @@ static void wound(Handle partner)
     const bool armed = call("WEAPON::IS_PED_ARMED", "h,i32->b", {partner, 4}).yes();
     if (s.shooting == Securing::WARN) { // the sign for you, and meanwhile the gun comes out and they aim
         const double wait = s.wounded.empty() ? WARN_FIRST : WARN_NEXT;
-        const bool aims = s.aim_from != NEVER && call("PED::_IS_PED_AIMING", "h->b", {partner}).yes();
-        s.aims = aims, s.full_at = s.shoot_from + wait - FIRES_AFTER + SHOT_TAKES;
+        const bool aims = s.aim_from != NEVER && aims_at(partner, guard);
+        s.aims = aims, s.full_at = (s.aim_from == NEVER ? s.shoot_from + wait - FIRES_AFTER : std::max(s.shoot_from + wait - FIRES_AFTER, s.aim_from)) + SHOT_TAKES;
         s.doing = fmt("about to shoot a guard %s, the bar is %.0f%% full, aiming: %s", side_of(guard).c_str(), s.filled * 100, tf(aims));
         if (!armed && !s.drawn && since > std::min(1.0, wait)) { // it takes too long: straight into their hands
             s.drawn = true, say("secure: the gun doesn't come out, put in their hands");
             call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, s.gun, true, 0, false, false, 4});
         }
         if (armed && s.aim_from == NEVER) {
-            s.aim_from = S.clock, say(fmt("secure: gun out after %.1f seconds, aiming", since));
+            s.aim_from = s.sign_from = S.clock, s.full_at = std::max(s.shoot_from + wait - FIRES_AFTER, S.clock) + SHOT_TAKES;
+            say(fmt("secure: gun out after %.1f seconds, aiming", since));
             call("PED::REGISTER_TARGET", "h,h,b->", {partner, guard, true});
             aim_at(partner, guard, false);
         }
-        if (!aims && !s.aimed_twice && s.aim_from != NEVER && S.clock - s.aim_from > 0.9) {
-            s.aimed_twice = true, say("secure: they don't aim yet, told once more");
+        if (!aims && !s.aimed_twice && s.aim_from != NEVER && S.clock - s.aim_from > 0.5) {
+            s.aimed_twice = true, say(fmt("secure: they don't aim yet, told once more, %.0f degrees off that guard", turned_off(partner, place_of(guard))));
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
             aim_at(partner, guard, false);
         }
         if (s.aim_from == NEVER ? since < 3 : since < wait - FIRES_AFTER || (!aims && S.clock - s.aim_from < 1.8))
             return;
         if (s.aim_from == NEVER)
             return say("secure: no gun in their hands"), let_off(partner, guard, true, "that guard is left alone");
+        if (in_the_line(partner, guard)) { // before anything that ends in a shot, the fight below too
+            if (s.line_from == NEVER)
+                s.line_from = S.clock, say("secure: someone stands in the line of the shot, waiting");
+            s.doing = "someone stands in the line of the shot";
+            if (S.clock - s.line_from > 4)
+                say("secure: they stay in the line, no shot"), let_off(partner, guard, true, "that guard is left alone");
+            return;
+        }
+        const bool clear = call("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,i32,i32->b", {partner, guard, 1, 0}).yes();
+        if (!clear) {
+            s.around = !std::exchange(s.been_around, true);
+            if (s.around)
+                s.line_from = NEVER; // it is free now: a next wait begins anew. Once for each guard, so it always ends
+            s.shooting = Securing::FIGHT, s.shoot_from = S.clock, s.doing = "moving for a clear shot";
+            say("secure: no clear line of sight, moving around to take the shot");
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+            call("TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", {partner, guard, 0u, 0, -1, 0});
+            return;
+        }
         s.shooting = Securing::FIRE, s.shoot_from = S.clock, s.doing = "shooting at the guard";
-        say(fmt("secure: told to fire after %.2f seconds, aiming already: %s", since, tf(aims)));
-        if (aims) // they stay in their aim and pull the trigger; a new order to shoot would have them aim all over again (seen in game)
-            call("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", {partner, guard, 1500, 0u, false});
+        say(fmt("secure: told to fire after %.2f seconds, aiming already: %s, bar %.0f%%", since, tf(aims), s.filled * 100));
+        if (aims)
+            pull_trigger(partner, guard);
         else
             aim_at(partner, guard, true);
         return;
     }
     // The first shot is the one: seen as it goes off, or by the time since then.
     if (s.shot_at == NEVER && (call("PED::IS_PED_SHOOTING", "h->b", {partner}).yes() || (since > 0.05 && call("PED::TIME_SINCE_PED_LAST_SHOT", "h->f32", {partner}).f() < since)))
-        s.shot_at = S.clock, say(fmt("secure: a shot of their own after %.2f seconds%s", since, s.shooting == Securing::FIGHT ? ", in a fight" : s.pressed_on ? ", told twice" : ""));
+        s.shot_at = S.clock, say(fmt("secure: a shot of their own after %.2f seconds%s, bar %.0f%%", since, s.shooting == Securing::FIGHT ? ", in a fight" : s.pressed_on ? ", told twice" : "", s.filled * 100));
     if (s.shot_at == NEVER) {
-        if (s.shooting == Securing::FIRE && !s.pressed_on && since > 1) { // the first took up to 0.83 seconds in game
+        // In a fight the game picks who they shoot at and where. It is only there to get them out from behind something.
+        if (s.shooting == Securing::FIGHT && in_the_line(partner, guard)) {
+            s.around = s.aimed_twice = s.pressed_on = false, s.shooting = Securing::WARN, s.shoot_from = s.aim_from = S.clock;
+            if (s.line_from == NEVER)
+                s.line_from = S.clock;
+            say(fmt("secure: someone came into the line, out of the fight after %.1f seconds, aiming at that guard", since));
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+            aim_at(partner, guard, false);
+            return;
+        }
+        if (s.around && s.shooting == Securing::FIGHT && call("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,i32,i32->b", {partner, guard, 1, 0}).yes()) {
+            s.around = s.aimed_twice = false, s.shooting = Securing::WARN, s.shoot_from = s.aim_from = S.clock;
+            say(fmt("secure: the line is clear now, after %.1f seconds, aiming at that guard", since));
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+            aim_at(partner, guard, false);
+            return;
+        }
+        if (s.shooting == Securing::FIRE && since > 0.7 && in_the_line(partner, guard)) // not told again, and not as in a fight either
+            return say("secure: someone came into the line, no shot"), let_off(partner, guard, true, "that guard is left alone");
+        if (s.shooting == Securing::FIRE && !s.pressed_on && since > 0.7) { // the first took up to 0.83 seconds in game
             s.pressed_on = true;
-            if (call("PED::_IS_PED_AIMING", "h->b", {partner}).yes())
-                call("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", {partner, guard, 1500, 0u, false});
+            if (aims_at(partner, guard))
+                pull_trigger(partner, guard);
             else
                 aim_at(partner, guard, true);
         }
@@ -932,6 +1103,12 @@ static void wound(Handle partner)
     }
     if (S.clock - s.shot_at < 0.08)
         return;
+    { // whether it was heard and hit can't be told from the shot alone: not used for anything yet
+        Buf<16> gun;
+        call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", {partner, gun, 0, false});
+        say(fmt("secure: that shot: gun %08X, the game says shooting: %s, seen to hit: %s, bar %.0f%%, pointing %.0f degrees round, they face %.0f degrees off", gun.u(0), tf(call("PED::IS_PED_SHOOTING", "h->b", {partner}).yes()), tf(call("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", "h,h,b,b->b", {guard, partner, true, true}).yes()), s.filled * 100, turn_from_camera(place_of(guard)), turned_off(partner, place_of(guard))));
+    }
+    say(fmt("secure: someone in the line of that shot: %s, their last shot %.2f seconds ago", tf(in_the_line(partner, guard)), call("PED::TIME_SINCE_PED_LAST_SHOT", "h->f32", {partner}).f()));
     call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
     call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", {guard, false});
     call("PED::SET_PED_DIES_WHEN_INJURED", "h,b->", {guard, false});
@@ -1467,15 +1644,16 @@ static void hunt_guard(Handle my_ped, Handle partner)
         return end_securing("no gun");
     }
     if (!s.hunted || !alive(*s.hunted) || is_down(*s.hunted) || gave_up(*s.hunted)) { // one after the other, until none is left on their feet
-        s.hunted = guard_to_shoot(s.site, my_ped, partner);
+        s.hunted = next_guard(my_ped, partner);
         s.hunt_from = S.clock;
         if (!s.hunted) {
             int down = static_cast<int>(s.wounded.size()) - s.unreached, quit = 0;
-            for (const Handle& someone : things_near(my_ped, GUARD_IN_STORE, 1))
-                quit += someone != my_ped && someone != partner && alive(someone) && is_guard(someone) && !is_down(someone) && in_store(s.site, someone) && gave_up(someone) ? 1 : 0;
+            for (const Handle& someone : s.chosen)
+                quit += alive(someone) && !is_down(someone) && gave_up(someone) ? 1 : 0;
+            const int yours = choose_guards(s.site, my_ped, partner).yours;
             call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", {partner, UNARMED, true, 0, false, false, 0});
-            show((down == 0 ? std::string("No guard to take out here") : down == 1 ? std::string("One guard is down") : fmt("%d guards are down", down)) + (quit == 0 ? "" : quit == 1 ? ", one gave up" : fmt(", %d gave up", quit)));
-            return end_securing(fmt("%d guards down, %d gave up, none left", down, quit));
+            show((down == 0 ? std::string("No guard to take out here") : down == 1 ? std::string("One guard is down") : fmt("%d guards are down", down)) + (quit == 0 ? "" : quit == 1 ? ", one gave up" : fmt(", %d gave up", quit)) + (yours == 0 ? "" : fmt(". %d left for you", yours)));
+            return end_securing(fmt("%d guards down, %d gave up, %d left for you", down, quit, yours));
         }
     }
     if (S.clock < s.breather) {
@@ -1738,7 +1916,7 @@ static void look_at_store_here(u32 site, Handle my_ped, Handle partner)
         static bool guard = false;
         const std::vector<Thing> left = security_left(site);
         if (left.empty() && (S.clock >= next || next > S.clock + 2))
-            next = S.clock + 1, guard = guard_to_shoot(site, my_ped, partner).has_value();
+            next = S.clock + 1, guard = !choose_guards(site, my_ped, partner).theirs.empty();
         static double next_level = 0;
         static Guarded level;
         if (S.clock >= next_level || next_level > S.clock + 3)
@@ -1759,9 +1937,9 @@ static void order_secure(Handle my_ped)
     }
     const u32 site = store_here(my_ped);
     const std::vector<Thing> left = site ? security_left(site) : std::vector<Thing>{};
-    const std::optional<Handle> guard = site && left.empty() ? guard_to_shoot(site, my_ped, partner_now()) : std::nullopt;
-    if (left.empty() && !guard)
-        return show("No alarm, recorder or guard here");
+    const Choice guards = site && left.empty() ? choose_guards(site, my_ped, partner_now()) : Choice{};
+    if (left.empty() && guards.theirs.empty())
+        return show(guards.yours > 0 ? "The other guards are yours" : "No alarm, recorder or guard here");
     if (S.robbing)
         end_robbing("the security first");
     std::string counts;
@@ -1772,8 +1950,10 @@ static void order_secure(Handle my_ped)
     S.securing.emplace();
     S.securing->site = site, S.securing->from = S.securing->since = S.clock, S.securing->all = left;
     S.securing->doing = "looking for the way";
-    if (guard)
-        S.securing->hunt = true, S.securing->hunted = guard, say("secure: no panel or recorder, so the guards");
+    if (!guards.theirs.empty()) {
+        S.securing->hunt = true, S.securing->chosen = guards.theirs, S.securing->hunted = guards.theirs.front(), S.watched = guards.standing;
+        say(fmt("secure: no panel or recorder, so the guards: %d in this room, %d for your partner, %d for you", guards.all, static_cast<int>(guards.theirs.size()), guards.yours));
+    }
     if (!speaks(my_ped) && !speaks(partner_now()))
         speak(my_ped, partner_now(), WATCHING, false);
 }
@@ -1821,8 +2001,11 @@ static void sync_secure()
         const bool both = why.empty();
         if (both && (!S.securing || S.securing->single)) {
             const u32 site = store_here(my_ped);
-            if (site == 0 || (security_left(site).empty() && !guard_to_shoot(site, my_ped, partner)))
-                why = site ? "no alarm, recorder or guard here" : "no store here";
+            if (site == 0)
+                why = "no store here";
+            else if (security_left(site).empty())
+                if (const Choice guards = choose_guards(site, my_ped, partner); guards.theirs.empty())
+                    why = guards.yours > 0 ? "the guards left in this room are yours" : "no alarm, recorder or guard here";
         }
         if (why.empty())
             S.rows[SECURE] = S.securing && !S.securing->single ? (S.securing->hunt ? "LEAVE THE GUARDS" : "LEAVE THE SECURITY") : secure_words(security_left(store_here(my_ped)));
@@ -1862,6 +2045,88 @@ static void sync_secure()
         draw_bar();
 }
 
+// The guards they take out, lit up pink by the game's own light for things you can use, breathing. How strong it is on people is a
+// number of the game's, only looked at for the log.
+static std::string glow_strength()
+{
+    float much = 0;
+    if (image_base() == 0 || !host::starts(S.image + 0xD0F0AA, "c5fa100d22cd0208") || !peek(S.image + 0x8D3BDD4, &much, 4))
+        return "not known";
+    return fmt("%.2f", much);
+}
+static void light_up(Handle guard, bool on, double much)
+{
+    call("GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY", "h,b,v3->", {guard, on, point(12.9 * much, 1.5 * much, 4.9 * much)}); // the game's own green goes up to 12.9
+}
+// Focus mode colours people itself, in blue, over that one. Flag 844 keeps a person out of it, the game's scripts use it for that.
+// Who had it already keeps it afterwards.
+constexpr int NO_FOCUS_COLOUR = 844;
+static void take_blue(Handle guard, bool off)
+{
+    const auto ours = std::find(S.no_blue.begin(), S.no_blue.end(), guard);
+    if (off && ours == S.no_blue.end() && !call("PED::GET_PED_CONFIG_FLAG", "h,i32->b", {guard, NO_FOCUS_COLOUR}).yes()) {
+        call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", {guard, NO_FOCUS_COLOUR, true});
+        S.no_blue.push_back(guard);
+    } else if (!off && ours != S.no_blue.end()) {
+        S.no_blue.erase(ours);
+        call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", {guard, NO_FOCUS_COLOUR, false});
+    }
+}
+static void sync_glow()
+{
+    S.part = "glow";
+    std::vector<Handle> who;
+    if (S.on["glow"] && !S.broken["glow"] && S.securing && !in_cutscene()) {
+        if (S.securing->guard && exists(*S.securing->guard))
+            who.push_back(*S.securing->guard);
+        for (const Handle& one : S.securing->chosen)
+            if (still_theirs(one) && std::find(who.begin(), who.end(), one) == who.end())
+                who.push_back(one);
+    }
+    for (const Handle& one : S.glowing)
+        if (exists(one) && std::find(who.begin(), who.end(), one) == who.end())
+            light_up(one, false, 1), take_blue(one, false);
+    for (const Handle& one : who)
+        light_up(one, true, 0.7 - 0.3 * std::cos(S.clock * 4)), take_blue(one, true);
+    if (who.size() != S.glowing.size())
+        say(who.empty() ? std::string("glow: off") : fmt("glow: on %d guards, %d without the blue of focus mode, the game's strength for people: ", static_cast<int>(who.size()), static_cast<int>(S.no_blue.size())) + glow_strength());
+    S.glowing = who;
+    if (who.empty())
+        return S.no_blue.clear();
+    const Handle my_ped = player_ped();
+    status("focus", fmt("%s, %s", tf(call("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", {my_ped, 0}).yes()), tf(call("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", {my_ped, 1}).yes())));
+}
+
+// Only for the log: every shot of your partner during an order and half a minute after it, and who took each guard of that room down.
+static void watch_shots()
+{
+    S.part = "shots";
+    if (S.broken["shots"])
+        return;
+    if (S.securing)
+        S.order_over = S.clock;
+    const Handle partner = partner_now();
+    if (S.order_over == NEVER || S.clock - S.order_over > 30 || S.clock < S.order_over || in_cutscene() || !exists(partner))
+        return S.watched.clear(), void(S.last_shot_ago = 0);
+    const double ago = call("PED::TIME_SINCE_PED_LAST_SHOT", "h->f32", {partner}).f();
+    if (ago < S.last_shot_ago && (S.shot_said == NEVER || S.clock - S.shot_said > 0.5 || S.clock < S.shot_said)) {
+        const bool order = S.securing && S.securing->guard;
+        S.shot_said = S.clock;
+        say(fmt("shots: your partner fired, by an order: %s%s", tf(order), order && S.securing->shooting == Securing::FIGHT ? ", in a fight" : ""));
+    }
+    S.last_shot_ago = ago;
+    for (size_t i = 0; i < S.watched.size();) {
+        const Handle one = S.watched[i];
+        if (exists(one) && alive(one) && !is_down(one)) {
+            i++;
+            continue;
+        }
+        if (exists(one))
+            say(fmt("shots: a guard of that room went down, dead: %s, hit by your partner: %s, by you: %s", tf(!alive(one)), tf(call("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", "h,h,b,b->b", {one, partner, true, true}).yes()), tf(call("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", "h,h,b,b->b", {one, player_ped(), true, true}).yes())));
+        S.watched.erase(S.watched.begin() + static_cast<long>(i));
+    }
+}
+
 // For the debug view: what they are doing, what is left, the doors and where they walk.
 static void look_at_securing(const std::string& name)
 {
@@ -1884,6 +2149,9 @@ static void look_at_securing(const std::string& name)
     if (!S.securing)
         return;
     const Securing& s = *S.securing;
+    S.facts.push_back(!S.on["glow"] ? std::string("Glow: switched off") : S.glowing.empty() ? std::string("Glow: on, no guard now") : fmt("Glow: on %d guards, %d without the blue of focus mode, strength ", static_cast<int>(S.glowing.size()), static_cast<int>(S.no_blue.size())) + glow_strength());
+    if (s.hunt)
+        S.facts.push_back(fmt("Guards your partner chose: %d", static_cast<int>(s.chosen.size())));
     S.facts.push_back(name + (s.rush ? " RUSHES the security: " : " and the security: ") + s.doing);
     for (const auto& t : s.tries)
         S.marks.push_back({{t.to[0], t.to[1], t.to[2]}, t.door < 0 ? "place" : "door side", &t - s.tries.data() == s.trying ? 7 : 8});

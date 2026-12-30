@@ -7,8 +7,8 @@
 using namespace partner_memory;
 struct World {
     bool partner = true, active = false, group = false, mission = false, cutscene = false, dead = false, faded = true, hidden = true, frozen = true, tcar = false, mycar = false, seat = true, ground = true, blocked = false, weak_group = false;
-    float px = 0, tx = 9000, ty = 0, tz = 0, wall = 99; // a wall at x = px + wall: whoever is put behind it isn't seen
-    int moved = 0, resets = 0, steal = 0; double load_t = 99; u32 who = 0x072B3FF4;
+    float px = 0, tx = 9000, ty = 0, tz = 0, pcx = 9000, wall = 99; // a wall at x = px + wall: whoever is put behind it isn't seen
+    int moved = 0, resets = 0, steal = 0, pc_updates = 0, pc_claims = 0; bool pc_frozen = false, pc_claimed = false; double load_t = 99; u32 who = 0x072B3FF4;
 } W;
 u8* img; std::vector<std::string> LOG; std::map<u64, std::string> names; vise_host_api_v1 H; bool want = true; int hooks;
 bool logged(const char* t) { for (auto& l : LOG) if (l.find(t) != l.npos) return true; return false; }
@@ -21,11 +21,12 @@ u32 count(int w) { u32 c; memcpy(&c, record + 0x18 + w * 16 + 4, 4); return c; }
 void* f_entity(Handle* h) { if (h->a != 2) exit(7); return &object_; }
 u8* f_lists(void* o) { if (o != &object_) exit(8); return record; }
 void f_strike(u8* lists, int w, u64 name) { if (lists != record + 0x10) exit(9); u8* b = blocks[w][1]; for (int i = 0; i < 16; i++) if (!(b[i] & 0x80) && !memcmp(b + 16 + i * 8, &name, 8)) { b[i] = 0x80; put(record + 0x18 + w * 16 + 4, count(w) - 1); } if (!count(w)) { if (w == 0) W.frozen = false; if (w == 3) W.hidden = false; } }
-u8 library[0x2000], focus_row[0x400], menu_row[0x400], focus_prompt[0xC00], menu_prompt[0xC00]; u8* row_list[2] = {menu_row, focus_row};
+u8 library[0x2000], focus_row[0x900], menu_row[0x900], focus_prompt[0xC00], menu_prompt[0xC00]; u8* row_list[2] = {menu_row, focus_row};
 void f_block(u8* l, u32 kind) { if (l != library) exit(10); u32 n; memcpy(&n, l + 0x1B04, 4); for (u32 i = 0; i < n; i++) if (!memcmp(l + 0x1B08 + i * 4, &kind, 4)) return; put(l + 0x1B08 + n * 4, kind); put(l + 0x1B04, n + 1); }
 u32 blocked(u32 kind) { u32 n, c = 0; memcpy(&n, library + 0x1B04, 4); for (u32 i = 0; i < n; i++) c += !memcmp(library + 0x1B08 + i * 4, &kind, 4); return c; }
-void offers() { put(img + kLibrary, library); put(library + 0xBF0, 2u); put(library + 0xBF4, 2u); put(library + 0xBF8, row_list); put(focus_row + 0x24, 0x777u); put(menu_row + 0x24, kMenuRow); put(focus_row + 0x1F0, focus_prompt); put(menu_row + 0x1F0, menu_prompt); for (u8* p : {focus_prompt, menu_prompt}) put(p + 0xB50, "Quedar ~BLIP_STYLE_PARTNER_TOGETHER~"); put(library + 0x1B04, 1u); put(library + 0x1B08, 0x42u); }
+void offers() { put(img + kLibrary, library); put(library + 0xBF0, 2u); put(library + 0xBF4, 2u); put(library + 0xBF8, row_list); put(focus_row + 0x24, 0x777u); put(menu_row + 0x24, kMenuRow); put(focus_row + 0x1F0, focus_prompt); put(menu_row + 0x1F0, menu_prompt); put(focus_row + 0x864, 1u); for (u8* p : {focus_prompt, menu_prompt}) put(p + 0xB50, "Quedar ~BLIP_STYLE_PARTNER_TOGETHER~"); put(library + 0x1B04, 1u); put(library + 0x1B08, 0x42u); }
 int locked; void f_lock(void*) { locked++; } void f_unlock(void*) { locked--; }
+int triggered; void f_trigger(u8* row) { if (row != focus_row || locked != 0) exit(12); triggered++; }
 void world(double dt)
 {   // after a load: your partner appears after 1 s, a scene from 4 to 14 s, the screen comes on at 16 s
     double was = W.load_t; W.load_t += dt; auto at = [&](double t) { return was < t && W.load_t >= t; };
@@ -53,6 +54,15 @@ vise_status_t VISE_CALL f_call(void*, u64 h, vise_native_ctx_v1* c)
     else if (n == "GET_PED_GROUP_INDEX") r[0] = 7; else if (n == "SET_PED_AS_GROUP_MEMBER") { want(4); if (a[0] != 2 || a[2] != 7) exit(4); if (!W.weak_group) W.group = true; }
     else if (n == "_BUDDY_ADD_PED") { want(4); W.group = true; } else if (n == "_SET_IS_SWITCH_PARTNER_ACTIVE") W.active = a[0];
     else if (n == "GET_VEHICLE_PED_IS_USING") r[0] = 9; else if (n == "IS_VEHICLE_SEAT_FREE") r[0] = W.seat; else if (n == "SET_PED_INTO_VEHICLE") want(5), W.tcar = true, W.tx = W.px, W.ty = 0;
+    else if (n == "_GET_PERSCHAR_INDEX_FROM_PED_INDEX") { want(2); r[0] = a[0] == 2 ? 12 : 0; }
+    else if (n == "_SET_PERSCHAR_POSITION") { want(4); Vec v; memcpy(&v, a + 2, 16); if (a[0] != 12) exit(5); W.pcx = v.x - 100; }
+    else if (n == "_UPDATE_PERSCHAR_FROM_PED") { want(2); if (a[0] != 12) exit(6); W.pc_updates++; }
+    else if (n == "_PERSCHAR_FREEZE_SCHEDULE") { want(2); if (a[0] != 12) exit(6); W.pc_frozen = true; }
+    else if (n == "_PERSCHAR_UNFREEZE_SCHEDULE") { want(2); if (a[0] != 12) exit(6); W.pc_frozen = false; }
+    else if (n == "SCRIPT_THREAD_ITERATOR_RESET") { want(0); }
+    else if (n == "SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID") { want(0); r[0] = 42; }
+    else if (n == "_TRY_TO_CLAIM_PERSCHAR_OWNERSHIP") { want(4); if (a[0] != 12 || a[2] != 42 || a[3] != 15) exit(6); W.pc_claimed = true; W.pc_claims++; r[0] = 1; }
+    else if (n == "_RELEASE_PERSCHAR_OWNERSHIP") { want(6); if (a[0] != 12 || a[2] != 42 || a[3] != 15) exit(6); W.pc_claimed = false; r[0] = 1; }
     return VISE_OK;
 }
 void f_log(void*, vise_log_level_t, vise_str_view_t t) { LOG.emplace_back(t.data, t.len); if (getenv("V")) printf("   %.*s\n", int(t.len), t.data); }
@@ -69,7 +79,7 @@ void apart_() { W.active = W.group = false; W.tx = W.px + 9000; run(4); }
 bool near() { return W.active && W.group && !W.hidden && !W.frozen && std::fabs(W.tx - W.px) < 6; }
 int bad; void check(bool ok, const char* t) { printf("%s %s\n", ok ? "ok  " : "FAIL", t); bad += !ok; }
 void jump(u32 rva, void* to) { u8 c[12] = {0x48, 0xB8}; memcpy(c + 2, &to, 8); c[10] = 0xFF; c[11] = 0xE0; memcpy(img + rva, c, 12); }
-void again(bool other = false) { for (auto& c : kChecks) memcpy(img + c.rva, c.bytes, 16); if (other) img[kSaveStart] ^= 1; want = true; keep_up(&H, "C:/x/", true, false, 0); jump(kEntity, (void*)f_entity); jump(kLists, (void*)f_lists); jump(kStrike, (void*)f_strike); jump(kBlockRow, (void*)f_block); jump(kLock, (void*)f_lock); jump(kUnlock, (void*)f_unlock); } // the pretend game has code of its own there
+void again(bool other = false) { for (auto& c : kChecks) memcpy(img + c.rva, c.bytes, 16); if (other) img[kSaveStart] ^= 1; want = true; keep_up(&H, "C:/x/", true, false, 0); jump(kEntity, (void*)f_entity); jump(kLists, (void*)f_lists); jump(kStrike, (void*)f_strike); jump(kBlockRow, (void*)f_block); jump(kTriggerRow, (void*)f_trigger); jump(kLock, (void*)f_lock); jump(kUnlock, (void*)f_unlock); } // the pretend game has code of its own there
 int main()
 {
     img = (u8*)mmap(nullptr, 0xB100000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -77,12 +87,14 @@ int main()
     memcpy(img + kFileName, "SARC0015", 9); INI["saves/slot15"] = "together,072B3FF4";
     vise_host_api_v1 h{}; h.size = sizeof h; h.abi_major = 1; h.abi_minor = 10; h.log = f_log; h.unregister_hook = f_unhook; h.invoke_native = f_call; h.resolve_native_name = f_res; h.target_image = f_img; h.register_hook = f_hook;
     H = h; keep_up(&H, "C:/x/", true, false, 0); check(g_started && hooks == 2, "starts before the game's functions are there");
-    jump(kEntity, (void*)f_entity); jump(kLists, (void*)f_lists); jump(kStrike, (void*)f_strike); jump(kBlockRow, (void*)f_block); offers(); jump(kLock, (void*)f_lock); jump(kUnlock, (void*)f_unlock); hide_lists();
+    jump(kEntity, (void*)f_entity); jump(kLists, (void*)f_lists); jump(kStrike, (void*)f_strike); jump(kBlockRow, (void*)f_block); jump(kTriggerRow, (void*)f_trigger); offers(); jump(kLock, (void*)f_lock); jump(kUnlock, (void*)f_unlock); hide_lists();
     W.load_t = 0; W.partner = W.faded = false; run(3);
     check(near() && !W.faded, "game started on a save made together: your partner is next to you before the screen comes on");
-    run(35, 1); check(near() && logged("together (put 1, joined 1)"), "stays with you, put there once");
+    run(35, 1); check(near() && logged("together (put 1, joined 1)") && W.pcx > 0 && !W.pc_frozen && !W.pc_claimed && W.pc_claims >= 1 && triggered == 1, "stays with you, put there once, perschar claimed/synced then released when Meet Up triggers");
     check(blocked(0x777) == 1 && !blocked(kMenuRow) && blocked(0x42), "Meet Up is not offered while you are together, the partner menu is left alone");
-    W.active = W.group = false; run(1); check(!blocked(0x777) && blocked(0x42), "after Split Up it is offered again"); load(15); run(40, 1); check(blocked(0x777) == 1, "and gone again the next time");
+    W.active = W.group = false; run(1); check(!blocked(0x777) && blocked(0x42) && !W.pc_frozen, "after Split Up it is offered again and perschar schedule stays unfrozen");
+    load(15); run(18, 1); W.active = W.group = false; run(2); check(!W.active && !W.pc_frozen, "Split Up right after Meet Up triggers exits cleanly without re-joining");
+    load(15); run(40, 1); check(blocked(0x777) == 1, "and gone again the next time");
     W.hidden = true; list_up(3, 0x99, 0x1234); W.hidden = true; run(2); check(count(3) == 1, "someone hidden for another reason later on stays hidden"); f_strike(record + 0x10, 3, 0x123400000099ull);
     W.hidden = true; list_up(3, 0x55, 0x268DC584); run(1); check(near() && !count(3), "the game hides your partner again: shown again");
     save(3); check(INI["saves/slot03"] == "together,072B3FF4", "a save together is noted");

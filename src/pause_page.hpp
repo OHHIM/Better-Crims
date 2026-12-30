@@ -79,6 +79,8 @@ struct Picture {
 };
 
 static const vise::core::KitAtlas* g_font;
+static std::vector<u32> g_palms;
+static int g_palms_w = 0, g_palms_h = 0;
 
 static const vise::core::KitFont* face(const char* name, double cap_px)
 {
@@ -186,6 +188,44 @@ static void palm(Picture& p, double x, double top, double size, u32 seed, double
     }
 }
 
+// Composite the game's own Settings palms texture (2048x1024 RGBA from ttdb_ui.ttpf) into the bottom-right quadrant.
+// Premultiplied-alpha bilinear sampling prevents white fringes from transparent (255,255,255,0) background texels.
+static void palms_image(Picture& p)
+{
+    const double dx = p.wide() - 960.0, dy = 540.0, dw = 960.0, dh = 540.0;
+    const int x0 = std::max(0, int(std::floor(dx * p.k)));
+    const int y0 = std::max(0, int(std::floor(dy * p.k)));
+    const int x1 = std::min(p.w, int(std::ceil((dx + dw) * p.k)));
+    const int y1 = std::min(p.h, int(std::ceil((dy + dh) * p.k)));
+    const double sx_scale = g_palms_w / (dw * p.k), sy_scale = g_palms_h / (dh * p.k);
+    const auto sample = [&](int sx, int sy) -> u32 {
+        sx = std::clamp(sx, 0, g_palms_w - 1);
+        sy = std::clamp(sy, 0, g_palms_h - 1);
+        return g_palms[static_cast<size_t>(sy) * static_cast<size_t>(g_palms_w) + static_cast<size_t>(sx)];
+    };
+    for (int y = y0; y < y1; y++) {
+        const double fy = (y + 0.5 - dy * p.k) * sy_scale - 0.5;
+        const int iy = static_cast<int>(std::floor(fy));
+        const double ty = fy - iy;
+        for (int x = x0; x < x1; x++) {
+            const double fx = (x + 0.5 - dx * p.k) * sx_scale - 0.5;
+            const int ix = static_cast<int>(std::floor(fx));
+            const double tx = fx - ix;
+            const u32 c00 = sample(ix, iy), c10 = sample(ix + 1, iy), c01 = sample(ix, iy + 1), c11 = sample(ix + 1, iy + 1);
+            const double w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+            const double a00 = ((c00 >> 24) & 255) / 255.0 * w00, a10 = ((c10 >> 24) & 255) / 255.0 * w10;
+            const double a01 = ((c01 >> 24) & 255) / 255.0 * w01, a11 = ((c11 >> 24) & 255) / 255.0 * w11;
+            const double a = a00 + a10 + a01 + a11;
+            if (a <= 1e-4)
+                continue;
+            const auto ch = [&](int shift) {
+                return (((c00 >> shift) & 255) * a00 + ((c10 >> shift) & 255) * a10 + ((c01 >> shift) & 255) * a01 + ((c11 >> shift) & 255) * a11) / a;
+            };
+            p.blend(x, y, {ch(0), ch(8), ch(16), a}, 1.0);
+        }
+    }
+}
+
 // The colours of the game's page at a few places, from 1080 x 1920 units, and what lies between.
 static void backdrop(Picture& p)
 {
@@ -210,8 +250,12 @@ static void backdrop(Picture& p)
             p.px[static_cast<size_t>(y) * static_cast<size_t>(p.w) + static_cast<size_t>(x)] = at(&Ink::r) | at(&Ink::g) << 8 | at(&Ink::b) << 16 | 0xFF000000u;
         }
     }
-    const double right = p.wide();
-    palm(p, right - 815, 905, 122, 5, 0.10), palm(p, right - 175, 800, 205, 11, -0.10), palm(p, right - 515, 690, 265, 3, 0.16);
+    if (!g_palms.empty() && g_palms_w > 0 && g_palms_h > 0) {
+        palms_image(p);
+    } else {
+        const double right = p.wide();
+        palm(p, right - 815, 905, 122, 5, 0.10), palm(p, right - 175, 800, 205, 11, -0.10), palm(p, right - 515, 690, 265, 3, 0.16);
+    }
 }
 
 // A button of the controller around x, y; `s` is its height.
@@ -408,10 +452,13 @@ struct Page {
             return;
         }
         if (on) {
-            p.rect(LIST, y - 1.5, WIDE, PITCH, {200, 162, 199});
-            for (int j = std::max(0, int((y - 1.5) * p.k)); j < std::min(p.h, int((y - 1.5 + PITCH) * p.k)); j++) // white, less so to the right
+            p.rect(LIST, y - 1.5, WIDE, PITCH, {214, 182, 218, 0.34});
+            for (int j = std::max(0, int((y - 1.5) * p.k)); j < std::min(p.h, int((y - 1.5 + PITCH) * p.k)); j++) // white left, fading smoothly right
                 for (int i = int(LIST * p.k); i < int(right * p.k); i++)
-                    p.blend(i, j, {255, 254, 255}, std::clamp(1.0 - ((i / p.k + (j / p.k - y) * 0.45) - 690) / 290, 0.0, 1.0));
+                    p.blend(i, j, {255, 254, 255}, std::clamp(1.0 - ((i / p.k + (j / p.k - y) * 0.45) - 440) / 480, 0.0, 1.0));
+            const Ink rim{255, 255, 255, 0.42};
+            p.rect(LIST, y - 1.5, WIDE, 1.2, rim), p.rect(LIST, y - 1.5 + PITCH - 1.2, WIDE, 1.2, rim);
+            p.rect(LIST, y - 1.5, 1.2, PITCH, rim), p.rect(right - 1.2, y - 1.5, 1.2, PITCH, rim);
         } else {
             p.fading(LIST, y + 65.5, WIDE, 1.5, LINE, WIDE * 0.62);
         }
@@ -419,10 +466,19 @@ struct Page {
         words(p, "plain", r.label, 49, mid - 9, 18, c, 0.9);
         if (r.kind == SWITCH) {
             const double w = 65, h = 29, x = right - 26 - w, knob = 10.5;
-            p.rect(x - 1.5, mid - h / 2 - 1.5, w + 3, h + 3, EDGE, h / 2 + 1.5);
-            p.rect(x, mid - h / 2, w, h, r.value ? PINK : Ink{146, 122, 154}, h / 2);
-            if (!r.value)
-                p.rect(x + 2.5, mid - h / 2 + 2.5, w - 5, h - 5, {66, 42, 78}, h / 2 - 2.5);
+            if (r.value) {
+                p.rect(x - 1.5, mid - h / 2 - 1.5, w + 3, h + 3, EDGE, h / 2 + 1.5);
+                p.rect(x, mid - h / 2, w, h, PINK, h / 2);
+            } else {
+                const Ink rim = on ? Ink{32, 32, 44, 0.90} : Ink{236, 226, 242, 0.85};
+                const auto pill = [=](double a, double b) {
+                    const double cx = x + w / 2, cy = mid, rx = w / 2 - h / 2, ry = 0;
+                    const double dx = std::abs(a - cx) - rx, dy = std::abs(b - cy) - ry;
+                    return std::hypot(std::max(dx, 0.0), std::max(dy, 0.0)) + std::min(std::max(dx, dy), 0.0) - h / 2;
+                };
+                p.rect(x, mid - h / 2, w, h, on ? Ink{126, 108, 136, 0.45} : Ink{134, 102, 144, 0.55}, h / 2);
+                p.fill(x - 2, mid - h / 2 - 2, x + w + 2, mid + h / 2 + 2, rim, [=](double a, double b) { return std::abs(pill(a, b) + 0.85) - 0.85; });
+            }
             const double at = r.value ? x + w - 16 : x + 16;
             p.disc(at, mid, knob + 1.5, EDGE), p.disc(at, mid, knob, TEXT);
             words_to(p, "plain", r.value ? "On" : "Off", x - 24, mid - 9, 18, c, 0.9);

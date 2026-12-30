@@ -6,6 +6,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
 
 #include <atomic>
 #include <mutex>
@@ -340,6 +342,7 @@ bool starts(u64 at, const char* bytes)
     return true;
 }
 u64 run(u64 at, u64 a, u64 b, u64 c, u64 d) { return reinterpret_cast<u64 (*)(u64, u64, u64, u64)>(at)(a, b, c, d); }
+u64 run5(u64 at, u64 a, u64 b, u64 c, u64 d, u64 e) { return reinterpret_cast<u64 (*)(u64, u64, u64, u64, u64)>(at)(a, b, c, d, e); }
 bool write(u64 at, const void* from, size_t size) // false when it can't be written
 {
     SIZE_T done = 0;
@@ -511,27 +514,47 @@ std::string pressed_key()
     return "";
 }
 bool any_key() { return !pressed_key().empty(); }
-// The controller: VISE's, or a PlayStation one read here when VISE has none.
+// The controller: VISE's, or a PlayStation one read here when VISE has none or only an idle non-PlayStation pad.
 static sony::Reader g_sony;
+static std::atomic<bool> g_use_sony{false};
+static bool pad_active(const vise::luau::PadState& p)
+{
+    if (p.buttons != 0)
+        return true;
+    for (const float a : p.axes)
+        if (std::abs(a) > 0.25f)
+            return true;
+    return false;
+}
 static vise::luau::PadState pad_now()
 {
-    if (const vise::luau::PadState& theirs = vise::luau::current_pad_state(); theirs.connected)
+    const vise::luau::PadState& theirs = vise::luau::current_pad_state();
+    const bool theirs_ps = theirs.connected && (theirs.type == vise::luau::PadType::DualSense || theirs.type == vise::luau::PadType::DualShock);
+    if (theirs_ps || (theirs.connected && pad_active(theirs))) {
+        g_use_sony.store(false, std::memory_order_relaxed);
         return theirs;
+    }
     sony::Report r;
     bool dualsense = true;
-    if (!g_sony.poll(r, dualsense))
-        return {};
-    vise::luau::PadState state = vise::luau::make_pad_state(r.buttons, r.l2, r.r2, r.lx, r.ly, r.rx, r.ry);
-    state.connected = true;
-    state.type = dualsense ? vise::luau::PadType::DualSense : vise::luau::PadType::DualShock;
-    return state;
+    if (g_sony.poll(r, dualsense)) {
+        vise::luau::PadState state = vise::luau::make_pad_state(r.buttons, r.l2, r.r2, r.lx, r.ly, r.rx, r.ry);
+        state.connected = true;
+        state.type = dualsense ? vise::luau::PadType::DualSense : vise::luau::PadType::DualShock;
+        if (!theirs.connected || pad_active(state) || g_use_sony.load(std::memory_order_relaxed)) {
+            g_use_sony.store(true, std::memory_order_relaxed);
+            return state;
+        }
+    } else {
+        g_use_sony.store(false, std::memory_order_relaxed);
+    }
+    return theirs.connected ? theirs : vise::luau::PadState{};
 }
 bool pad_down(const char* name) { return (pad_now().buttons & vise::luau::resolve_pad_button(name)) != 0; }
 double pad_axis(const char* name) { const int axis = vise::luau::resolve_pad_axis(name); return axis < 0 ? 0 : pad_now().axes[static_cast<size_t>(axis)]; }
 std::string pad_type() { return std::string(vise::luau::pad_type_name(pad_now().type)); }
 std::string pad_about()
 {
-    if (!vise::luau::current_pad_state().connected && pad_now().connected)
+    if (g_use_sony.load(std::memory_order_relaxed))
         return "read by the mod";
     return std::string(vise::luau::current_pad_backend()) + ", " + std::string(vise::luau::current_pad_name());
 }
@@ -1201,7 +1224,7 @@ bool tick(double dt, void (*draw)())
 namespace pause {
 static std::mutex g_lock;
 static page::Page g_page;
-static bool g_given, g_open, g_closing;
+static bool g_given, g_open, g_closing, g_use_popup;
 static double g_shut_for;
 static page::Picture g_back, g_now;
 static std::vector<uint32_t> g_tiles; // VISE takes pictures of up to 1024 x 1024
@@ -1209,8 +1232,397 @@ static std::vector<page::Event> g_events;
 static vise_handle_t g_row, g_hud;
 static bool g_in_menu, g_drawing;
 static std::chrono::steady_clock::time_point g_last;
+static std::atomic<bool> g_block_input{false};
+static HHOOK g_msg_hook = nullptr;
 constexpr int TILE = 1024;
 static const char* const PADS[] = {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE", "LB", "RB", "LT", "RT", "L3", "R3", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"};
+
+// Borderless Win32 window for Frame Generation safe mode: renders pause_page.hpp's exact 1:1 RGBA picture directly over the
+// game's client rect without touching DX12/DLSS-G, and physically blocks all mouse input from reaching the game underneath.
+namespace popup {
+constexpr UINT MSG_PRESENT = WM_APP + 1, MSG_HIDE = WM_APP + 2, MSG_QUIT = WM_APP + 3;
+static std::atomic<HWND> g_hwnd{nullptr};
+static std::atomic<bool> g_visible{false};
+static std::thread g_thread;
+static std::mutex g_buf_lock;
+static std::vector<uint32_t> g_bgra;
+static int g_w = 0, g_h = 0;
+static RECT g_rect{0, 0, 0, 0};
+
+static LRESULT CALLBACK wnd_proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorA(nullptr, IDC_ARROW));
+        return TRUE;
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATEANDEAT;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        const HDC hdc = BeginPaint(hw, &ps);
+        if (hdc) {
+            const std::lock_guard<std::mutex> lock(g_buf_lock);
+            if (!g_bgra.empty() && g_w > 0 && g_h > 0) {
+                BITMAPINFO bmi{};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = g_w;
+                bmi.bmiHeader.biHeight = -g_h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                RECT cr{};
+                GetClientRect(hw, &cr);
+                const int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+                if (cw == g_w && ch == g_h) {
+                    SetDIBitsToDevice(hdc, 0, 0, static_cast<DWORD>(g_w), static_cast<DWORD>(g_h), 0, 0, 0, static_cast<UINT>(g_h), g_bgra.data(), &bmi, DIB_RGB_COLORS);
+                } else if (cw > 0 && ch > 0) {
+                    SetStretchBltMode(hdc, HALFTONE);
+                    StretchDIBits(hdc, 0, 0, cw, ch, 0, 0, g_w, g_h, g_bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                }
+            }
+        }
+        EndPaint(hw, &ps);
+        return 0;
+    }
+    case MSG_PRESENT: {
+        RECT r{};
+        {
+            const std::lock_guard<std::mutex> lock(g_buf_lock);
+            r = g_rect;
+        }
+        if (r.right - r.left >= 320 && r.bottom - r.top >= 200) {
+            SetWindowPos(hw, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            g_visible.store(true, std::memory_order_relaxed);
+            InvalidateRect(hw, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case MSG_HIDE:
+        ShowWindow(hw, SW_HIDE);
+        g_visible.store(false, std::memory_order_relaxed);
+        return 0;
+    case MSG_QUIT:
+        DestroyWindow(hw);
+        return 0;
+    case WM_DESTROY:
+        g_hwnd.store(nullptr, std::memory_order_relaxed);
+        g_visible.store(false, std::memory_order_relaxed);
+        PostQuitMessage(0);
+        return 0;
+    case WM_CLOSE:
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+    case WM_CHAR:
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        return 0;
+    default:
+        return DefWindowProcW(hw, msg, wp, lp);
+    }
+}
+
+static bool ensure_started()
+{
+    if (g_hwnd.load(std::memory_order_relaxed))
+        return true;
+    if (g_thread.joinable())
+        return false;
+    HANDLE ready_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_thread = std::thread([ready_ev]() {
+        HMODULE mod = nullptr;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(&wnd_proc), &mod);
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof wc;
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = wnd_proc;
+        wc.hInstance = mod;
+        wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"BetterCrimsPausePage";
+        RegisterClassExW(&wc);
+        const HWND hw = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"Better Crims",
+            WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, mod, nullptr);
+        g_hwnd.store(hw, std::memory_order_relaxed);
+        if (ready_ev)
+            SetEvent(ready_ev);
+        if (!hw)
+            return;
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        UnregisterClassW(wc.lpszClassName, mod);
+    });
+    if (ready_ev) {
+        WaitForSingleObject(ready_ev, 2000);
+        CloseHandle(ready_ev);
+    }
+    return g_hwnd.load(std::memory_order_relaxed) != nullptr;
+}
+
+static void present(const page::Picture& pic, const RECT& rect, bool copy_pixels)
+{
+    if (!ensure_started())
+        return;
+    const HWND hw = g_hwnd.load(std::memory_order_relaxed);
+    if (!hw)
+        return;
+    {
+        const std::lock_guard<std::mutex> lock(g_buf_lock);
+        g_rect = rect;
+        if (copy_pixels && !pic.px.empty() && pic.w > 0 && pic.h > 0) {
+            g_w = pic.w, g_h = pic.h;
+            g_bgra.resize(pic.px.size());
+            for (size_t i = 0; i < pic.px.size(); i++) {
+                const uint32_t p = pic.px[i];
+                g_bgra[i] = ((p & 0xFFu) << 16) | (p & 0xFF00FF00u) | ((p >> 16) & 0xFFu);
+            }
+        }
+    }
+    PostMessageW(hw, MSG_PRESENT, 0, 0);
+}
+
+static void hide()
+{
+    if (const HWND hw = g_hwnd.load(std::memory_order_relaxed))
+        PostMessageW(hw, MSG_HIDE, 0, 0);
+}
+
+static void shutdown()
+{
+    if (const HWND hw = g_hwnd.load(std::memory_order_relaxed))
+        PostMessageW(hw, MSG_QUIT, 0, 0);
+    if (g_thread.joinable())
+        g_thread.join();
+    const std::lock_guard<std::mutex> lock(g_buf_lock);
+    g_bgra.clear(), g_bgra.shrink_to_fit();
+    g_w = g_h = 0;
+}
+} // namespace popup
+
+// Loads the game's own Settings palms texture (2048x1024 BC7, preset 0 from ttdb_ui.ttpf) that VISE already untiled in memory,
+// and decodes it once via software D3D11 WARP (never touching the game's GPU or DX12 swapchain).
+static void load_game_palms()
+{
+    static bool tried = false;
+    if (tried)
+        return;
+    tried = true;
+    const HMODULE core = GetModuleHandleA("vise_core.dll");
+    const auto* fn = core ? reinterpret_cast<const uint8_t*>(GetProcAddress(core, "vise_core_set_input_capture")) : nullptr;
+    if (!fn)
+        return;
+    uint8_t code[0x50]{};
+    if (!patch::get(fn, code, sizeof code))
+        return;
+    uint64_t overlay = 0;
+    for (size_t i = 0; i + 7 <= sizeof code; i++) {
+        if (code[i] == 0x48 && code[i + 1] == 0x8B && code[i + 2] == 0x0D) {
+            int32_t disp = 0;
+            std::memcpy(&disp, code + i + 3, 4);
+            const uint8_t* const global_ptr = fn + i + 7 + disp;
+            if (patch::get(global_ptr, &overlay, 8) && overlay >= 0x10000)
+                break;
+            overlay = 0;
+        }
+    }
+    if (!overlay)
+        return;
+    uint64_t vec_begin = 0, vec_end = 0;
+    if (!patch::get(reinterpret_cast<const uint8_t*>(overlay + 0x910), &vec_begin, 8)
+        || !patch::get(reinterpret_cast<const uint8_t*>(overlay + 0x918), &vec_end, 8))
+        return;
+    constexpr size_t STRIDE = 0x178, BC7_BYTES = 2048 * 1024;
+    if (vec_begin < 0x10000 || vec_end <= vec_begin || (vec_end - vec_begin) % STRIDE != 0 || (vec_end - vec_begin) / STRIDE > 64)
+        return;
+    std::vector<uint8_t> bc7;
+    const size_t count = static_cast<size_t>((vec_end - vec_begin) / STRIDE);
+    for (size_t i = 0; i < count; i++) {
+        uint8_t entry[STRIDE]{};
+        if (!patch::get(reinterpret_cast<const uint8_t*>(vec_begin + i * STRIDE), entry, STRIDE))
+            continue;
+        uint32_t w = 0, h = 0, preset = 0;
+        uint64_t b0 = 0, b1 = 0;
+        std::memcpy(&w, entry + 0x04, 4);
+        std::memcpy(&h, entry + 0x08, 4);
+        std::memcpy(&b0, entry + 0x10, 8);
+        std::memcpy(&b1, entry + 0x18, 8);
+        std::memcpy(&preset, entry + 0x170, 4);
+        if (entry[0x16D] == 1 && entry[0x16E] == 1 && preset == 0 && w == 2048 && h == 1024 && b0 >= 0x10000 && b1 > b0 && (b1 - b0) == BC7_BYTES) {
+            bc7.resize(BC7_BYTES);
+            if (!patch::get(reinterpret_cast<const uint8_t*>(b0), bc7.data(), BC7_BYTES))
+                bc7.clear();
+            break;
+        }
+    }
+    if (bc7.size() != BC7_BYTES)
+        return;
+
+    const HMODULE d3d11_dll = LoadLibraryA("d3d11.dll");
+    const HMODULE comp_dll = LoadLibraryA("d3dcompiler_47.dll");
+    const auto create_dev = d3d11_dll ? reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(reinterpret_cast<void*>(GetProcAddress(d3d11_dll, "D3D11CreateDevice"))) : nullptr;
+    const auto compile_fn = comp_dll ? reinterpret_cast<pD3DCompile>(reinterpret_cast<void*>(GetProcAddress(comp_dll, "D3DCompile"))) : nullptr;
+    if (!create_dev || !compile_fn) {
+        if (comp_dll) FreeLibrary(comp_dll);
+        if (d3d11_dll) FreeLibrary(d3d11_dll);
+        return;
+    }
+
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    ID3D11Texture2D *src = nullptr, *rt = nullptr, *stg = nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3DBlob *vsb = nullptr, *psb = nullptr;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+
+    static const char* const VS_SRC =
+        "float4 main(uint id : SV_VertexID) : SV_Position {"
+        "  float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? -3.0 : 1.0);"
+        "  return float4(p, 0.0, 1.0);"
+        "}";
+    static const char* const PS_SRC =
+        "Texture2D tex : register(t0);"
+        "float4 main(float4 pos : SV_Position) : SV_Target {"
+        "  return tex.Load(int3(pos.xy, 0));"
+        "}";
+
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    bool ok = SUCCEEDED(create_dev(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx));
+    if (ok) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = 2048, td.Height = 1024, td.MipLevels = 1, td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_BC7_UNORM, td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_IMMUTABLE, td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init{bc7.data(), 512 * 16, 0};
+        ok = SUCCEEDED(dev->CreateTexture2D(&td, &init, &src)) && SUCCEEDED(dev->CreateShaderResourceView(src, nullptr, &srv));
+    }
+    if (ok) {
+        D3D11_TEXTURE2D_DESC rd{};
+        rd.Width = 2048, rd.Height = 1024, rd.MipLevels = 1, rd.ArraySize = 1;
+        rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM, rd.SampleDesc.Count = 1, rd.Usage = D3D11_USAGE_DEFAULT, rd.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ok = SUCCEEDED(dev->CreateTexture2D(&rd, nullptr, &rt)) && SUCCEEDED(dev->CreateRenderTargetView(rt, nullptr, &rtv));
+    }
+    if (ok) {
+        D3D11_TEXTURE2D_DESC sd{};
+        sd.Width = 2048, sd.Height = 1024, sd.MipLevels = 1, sd.ArraySize = 1;
+        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM, sd.SampleDesc.Count = 1, sd.Usage = D3D11_USAGE_STAGING, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ok = SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &stg));
+    }
+    if (ok) {
+        ok = SUCCEEDED(compile_fn(VS_SRC, std::strlen(VS_SRC), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, &vsb, nullptr))
+            && SUCCEEDED(compile_fn(PS_SRC, std::strlen(PS_SRC), nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0, &psb, nullptr))
+            && SUCCEEDED(dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vs))
+            && SUCCEEDED(dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &ps));
+    }
+    if (ok) {
+        D3D11_VIEWPORT vp{0.0f, 0.0f, 2048.0f, 1024.0f, 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs, nullptr, 0);
+        ctx->PSSetShader(ps, nullptr, 0);
+        ctx->PSSetShaderResources(0, 1, &srv);
+        ctx->Draw(3, 0);
+        ctx->CopyResource(stg, rt);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (SUCCEEDED(ctx->Map(stg, 0, D3D11_MAP_READ, 0, &map))) {
+            page::g_palms.resize(2048u * 1024u);
+            for (int y = 0; y < 1024; y++)
+                std::memcpy(page::g_palms.data() + static_cast<size_t>(y) * 2048u, static_cast<const uint8_t*>(map.pData) + static_cast<size_t>(y) * map.RowPitch, 2048u * 4u);
+            ctx->Unmap(stg, 0);
+            page::g_palms_w = 2048, page::g_palms_h = 1024;
+            log_line("[BC] pause page: loaded game's settings palms (2048x1024)");
+        }
+    }
+    if (ps) ps->Release();
+    if (vs) vs->Release();
+    if (psb) psb->Release();
+    if (vsb) vsb->Release();
+    if (rtv) rtv->Release();
+    if (srv) srv->Release();
+    if (stg) stg->Release();
+    if (rt) rt->Release();
+    if (src) src->Release();
+    if (ctx) ctx->Release();
+    if (dev) dev->Release();
+    FreeLibrary(comp_dll);
+    FreeLibrary(d3d11_dll);
+}
+
+static LRESULT CALLBACK msg_filter(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION && wp == PM_REMOVE && g_block_input.load(std::memory_order_relaxed)) {
+        auto* const m = reinterpret_cast<MSG*>(lp);
+        if (m && ((m->message >= WM_MOUSEFIRST && m->message <= WM_MOUSELAST) || (m->message >= WM_NCMOUSEMOVE && m->message <= WM_NCMBUTTONDBLCLK)
+            || (m->message >= WM_KEYFIRST && m->message <= WM_KEYLAST) || m->message == WM_INPUT))
+            m->message = WM_NULL;
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+static HWND game_window()
+{
+    struct Find { DWORD pid; HWND skip; HWND best = nullptr; } f{GetCurrentProcessId(), popup::g_hwnd.load(std::memory_order_relaxed)};
+    EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
+        auto* const st = reinterpret_cast<Find*>(lp);
+        if (hw == st->skip)
+            return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hw, &pid);
+        if (pid != st->pid || !IsWindowVisible(hw) || GetWindow(hw, GW_OWNER) != nullptr)
+            return TRUE;
+        RECT r{};
+        if (GetClientRect(hw, &r) && (r.right - r.left) >= 320 && (r.bottom - r.top) >= 200) {
+            st->best = hw;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&f));
+    return f.best ? f.best : GetForegroundWindow();
+}
+
+static bool client_screen_rect(HWND hw, RECT& out)
+{
+    RECT cr{};
+    if (!hw || !GetClientRect(hw, &cr) || (cr.right - cr.left) < 320 || (cr.bottom - cr.top) < 200)
+        return false;
+    POINT tl{cr.left, cr.top}, br{cr.right, cr.bottom};
+    if (!ClientToScreen(hw, &tl) || !ClientToScreen(hw, &br))
+        return false;
+    out = {tl.x, tl.y, br.x, br.y};
+    return true;
+}
+
+static void capture_input(bool on)
+{
+    g_block_input.store(on, std::memory_order_relaxed);
+    if (const HMODULE core = GetModuleHandleA("vise_core.dll")) {
+        if (const auto cap = reinterpret_cast<void(VISE_CALL*)(int32_t)>(reinterpret_cast<void*>(GetProcAddress(core, "vise_core_set_input_capture"))))
+            cap(on ? 1 : 0);
+        if (const auto open = reinterpret_cast<void(VISE_CALL*)(int32_t)>(reinterpret_cast<void*>(GetProcAddress(core, "vise_core_set_menu_open"))))
+            open(on ? 1 : 0);
+    }
+    if (on && !g_msg_hook) {
+        if (const HWND hw = game_window())
+            if (const DWORD tid = GetWindowThreadProcessId(hw, nullptr))
+                g_msg_hook = SetWindowsHookExW(WH_GETMESSAGE, msg_filter, nullptr, tid);
+    } else if (!on && g_msg_hook) {
+        UnhookWindowsHookEx(g_msg_hook);
+        g_msg_hook = nullptr;
+    }
+}
 
 static bool ready() { return font::g_state == 2; }
 
@@ -1225,6 +1637,7 @@ static int32_t VISE_CALL on_select(void*, vise_handle_t entry)
     g_page.show(0);
     g_open = true, g_closing = false, g_last = std::chrono::steady_clock::now();
     }
+    capture_input(true);
     g_api->set_pause_page_active(g_api->ctx, entry, 1);
     log_line("[BC] pause page: open");
     return 1; // not the settings of the game, whose row this one is made from
@@ -1254,7 +1667,8 @@ static page::Input read_input()
 static void clear_tiles(const vise_draw_api_v1* draw)
 {
     for (const uint32_t t : g_tiles)
-        draw->destroy_canvas(draw->ctx, t);
+        if (t && draw->destroy_canvas)
+            draw->destroy_canvas(draw->ctx, t);
     g_tiles.clear();
     g_now = {}, g_back = {};
 }
@@ -1265,8 +1679,16 @@ static bool draw_page(const vise_draw_api_v1* draw)
     try {
         const std::lock_guard<std::mutex> lock(g_lock);
         if (!g_open) {
+            if (popup::g_visible.load(std::memory_order_relaxed))
+                popup::hide();
             if (!g_tiles.empty())
                 clear_tiles(draw);
+            return false;
+        }
+        if (!host::in_front()) {
+            if (popup::g_visible.load(std::memory_order_relaxed))
+                popup::hide();
+            g_last = std::chrono::steady_clock::now();
             return false;
         }
         const auto at = std::chrono::steady_clock::now();
@@ -1277,6 +1699,8 @@ static bool draw_page(const vise_draw_api_v1* draw)
             g_shut_for = in.held ? 0 : g_shut_for + dt;
             if (g_shut_for > 0.15) {
                 g_open = false;
+                if (popup::g_visible.load(std::memory_order_relaxed))
+                    popup::hide();
                 log_line("[BC] pause page: closed, " + std::to_string(g_events.size()) + " changes");
                 return true;
             }
@@ -1292,46 +1716,98 @@ static bool draw_page(const vise_draw_api_v1* draw)
             g_closing = true, g_shut_for = 0;
             return false;
         }
-        // the picture: in the size of the screen, or as much of it as fits in VISE's 16 pieces
-        const double shrink = std::max({1.0, draw->viewport_width / 4096.0, draw->viewport_height / 3072.0});
-        const int w = static_cast<int>(draw->viewport_width / shrink), h = static_cast<int>(draw->viewport_height / shrink);
+        const bool can_canvas = !g_use_popup && draw && draw->size >= offsetof(vise_draw_api_v1, destroy_canvas) + sizeof(void*) && draw->create_canvas && draw->update_canvas && draw->draw_canvas;
+        if (can_canvas) {
+            // the picture: in the size of the screen, or as much of it as fits in VISE's 16 pieces
+            const double shrink = std::max({1.0, draw->viewport_width / 4096.0, draw->viewport_height / 3072.0});
+            const int w = static_cast<int>(draw->viewport_width / shrink), h = static_cast<int>(draw->viewport_height / shrink);
+            if (w < 320 || h < 200)
+                return false;
+            const int across = (w + TILE - 1) / TILE, down = (h + TILE - 1) / TILE;
+            if (g_now.w != w || g_now.h != h || g_tiles.empty()) {
+                const auto from = std::chrono::steady_clock::now();
+                clear_tiles(draw);
+                for (int i = 0; i < across * down; i++)
+                    g_tiles.push_back(draw->create_canvas(draw->ctx, static_cast<uint32_t>(std::min(TILE, w - i % across * TILE)), static_cast<uint32_t>(std::min(TILE, h - i / across * TILE))));
+                if (std::count(g_tiles.begin(), g_tiles.end(), 0u)) {
+                    clear_tiles(draw);
+                    g_use_popup = true;
+                    log_line("[BC] pause page: frame-gen window mode (1:1 renderer)");
+                } else {
+                    load_game_palms();
+                    g_back.w = w, g_back.h = h, g_back.k = h / 1080.0, g_back.px.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+                    page::backdrop(g_back);
+                    g_now = g_back;
+                    g_page.changed = true;
+                    log_line("[BC] pause page: " + std::to_string(w) + "x" + std::to_string(h) + ", made in " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count()) + " ms");
+                }
+            }
+            if (!g_use_popup) {
+                if (g_page.changed) {
+                    g_page.changed = false;
+                    g_page.draw(g_now, g_back);
+                    for (int i = 0; i < across * down; i++) {
+                        const int x = i % across * TILE, y = i / across * TILE;
+                        const size_t row = static_cast<size_t>(w) * 4, from = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4, high = static_cast<size_t>(std::min(TILE, h - y));
+                        draw->update_canvas(draw->ctx, g_tiles[static_cast<size_t>(i)], reinterpret_cast<const uint8_t*>(g_now.px.data()) + from, row * (high - 1) + static_cast<size_t>(std::min(TILE, w - x)) * 4, static_cast<uint32_t>(row));
+                    }
+                }
+                for (int i = 0; i < across * down; i++) {
+                    const int x = i % across * TILE, y = i / across * TILE;
+                    draw->draw_canvas(draw->ctx, g_tiles[static_cast<size_t>(i)], static_cast<float>(x * shrink), static_cast<float>(y * shrink), static_cast<float>(std::min(TILE, w - x) * shrink), static_cast<float>(std::min(TILE, h - y) * shrink), 1, 1, 1, 1);
+                }
+                return false;
+            }
+        } else if (!g_use_popup) {
+            g_use_popup = true;
+            log_line("[BC] pause page: frame-gen window mode (1:1 renderer)");
+        }
+
+        // Frame-gen window path: render the exact same 1:1 pause_page.hpp picture into our borderless Win32 window.
+        RECT rc{};
+        if (!client_screen_rect(game_window(), rc)) {
+            if (!draw || draw->viewport_width < 320 || draw->viewport_height < 200)
+                return false;
+            rc = {0, 0, static_cast<LONG>(draw->viewport_width), static_cast<LONG>(draw->viewport_height)};
+        }
+        const int rw = rc.right - rc.left, rh = rc.bottom - rc.top;
+        const double shrink = std::max({1.0, rw / 2560.0, rh / 1440.0});
+        const int w = static_cast<int>(rw / shrink), h = static_cast<int>(rh / shrink);
         if (w < 320 || h < 200)
             return false;
-        const int across = (w + TILE - 1) / TILE, down = (h + TILE - 1) / TILE;
-        if (g_now.w != w || g_now.h != h || g_tiles.empty()) {
+        if (g_now.w != w || g_now.h != h) {
             const auto from = std::chrono::steady_clock::now();
-            clear_tiles(draw);
+            load_game_palms();
             g_back.w = w, g_back.h = h, g_back.k = h / 1080.0, g_back.px.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
             page::backdrop(g_back);
             g_now = g_back;
-            for (int i = 0; i < across * down; i++)
-                g_tiles.push_back(draw->create_canvas(draw->ctx, static_cast<uint32_t>(std::min(TILE, w - i % across * TILE)), static_cast<uint32_t>(std::min(TILE, h - i / across * TILE))));
             g_page.changed = true;
-            log_line("[BC] pause page: " + std::to_string(w) + "x" + std::to_string(h) + ", made in " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count()) + " ms" + (std::count(g_tiles.begin(), g_tiles.end(), 0u) ? ", VISE has no room for it" : ""));
+            log_line("[BC] pause page (window): " + std::to_string(w) + "x" + std::to_string(h) + ", made in " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count()) + " ms");
         }
+        static RECT last_rc{0, 0, 0, 0};
+        const bool rect_moved = rc.left != last_rc.left || rc.top != last_rc.top || rc.right != last_rc.right || rc.bottom != last_rc.bottom;
         if (g_page.changed) {
             g_page.changed = false;
             g_page.draw(g_now, g_back);
-            for (int i = 0; i < across * down; i++) {
-                const int x = i % across * TILE, y = i / across * TILE;
-                const size_t row = static_cast<size_t>(w) * 4, from = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4, high = static_cast<size_t>(std::min(TILE, h - y));
-                draw->update_canvas(draw->ctx, g_tiles[static_cast<size_t>(i)], reinterpret_cast<const uint8_t*>(g_now.px.data()) + from, row * (high - 1) + static_cast<size_t>(std::min(TILE, w - x)) * 4, static_cast<uint32_t>(row));
-            }
-        }
-        for (int i = 0; i < across * down; i++) {
-            const int x = i % across * TILE, y = i / across * TILE;
-            draw->draw_canvas(draw->ctx, g_tiles[static_cast<size_t>(i)], static_cast<float>(x * shrink), static_cast<float>(y * shrink), static_cast<float>(std::min(TILE, w - x) * shrink), static_cast<float>(std::min(TILE, h - y) * shrink), 1, 1, 1, 1);
+            last_rc = rc;
+            popup::present(g_now, rc, true);
+        } else if (!popup::g_visible.load(std::memory_order_relaxed) || rect_moved) {
+            last_rc = rc;
+            popup::present(g_now, rc, false);
         }
         return false;
     } catch (...) {
         g_open = false;
+        popup::hide();
         return true;
     }
 }
 static void VISE_CALL on_draw(void*, const vise_draw_api_v1* draw)
 {
-    if (draw_page(draw))
+    if (draw_page(draw)) {
+        capture_input(false);
         g_api->set_pause_page_active(g_api->ctx, g_row, 0);
+    }
 }
 
 // Once the font is there. What VISE doesn't have leaves everything in its own menu, as before.
@@ -1358,6 +1834,8 @@ static std::string add()
 
 static void stop()
 {
+    capture_input(false);
+    popup::shutdown();
     if (g_in_menu)
         g_api->unregister_pause_entry(g_api->ctx, g_row);
     if (g_drawing)

@@ -1,7 +1,7 @@
 // Money from tills without a hand on anyone. Whoever stands at a till is told to empty it and does so themselves, the way the game's own
 // scripts have cashiers do it (_STUFF_ROBBERY_ITEM_FOR_PED for the cashier, mode 1, e2da123d f_c871), and your partner collects what comes
 // out. What others got out of a till, for you or by themselves, is collected too, after everything else.
-constexpr double TILL_ROUND = 3, TELLER_TIME = 25, GRAB_FROM = 1.5, ONE_PILE = 0.7, BAG_WAIT = 1; // metres, seconds
+constexpr double TILL_ROUND = 3, TELLER_TIME = 25, GRAB_FROM = 1.65, ONE_PILE = 0.7, BAG_WAIT = 1, BAG_TIME = 2.5; // metres, seconds
 // The bundles the tellers of a bank put down: seen in game, of a till with 18000 two of 5000 and then four of 2000.
 constexpr std::pair<u32, int> BUNDLES[] = {{0x171950A2, 5000}, {0x30122F21, 2000}};
 constexpr u32 MARKED_BILLS[] = {0x38AA25DF, 0x0E75D177, 0x20B875FC, 0x4D394EFD, 0xFAEF2A6A}; // the first is what the game's scripts give when they give one
@@ -18,6 +18,40 @@ static u64 who_is(const Handle& h) { return h.lo ^ h.hi; }
 
 // The tills of the store you are at: what was in them, and which things lie around. When one gets emptier and it isn't your partner who
 // does it, a thing that is new there is the money.
+static bool loose_alive(const State::Loose& l)
+{
+    return !l.given_up && (exists(l.what) || (l.seen > 0 && S.clock - l.seen <= 2.5));
+}
+static State::Loose* find_loose(u32 site, Handle h, const Spot3& pos, int worth)
+{
+    for (State::Loose& l : S.loose)
+        if (l.what == h)
+            return &l;
+    // Only reuse an entry whose ambient handle expired on an earlier tick (l.seen < S.clock), never merging stacked bundles.
+    for (State::Loose& l : S.loose)
+        if (l.site == site && !l.given_up && !exists(l.what) && l.seen < S.clock && l.worth == worth && flat(l.at, pos) < 0.01 && std::fabs(l.at[2] - pos[2]) < 0.005)
+            return &l;
+    return nullptr;
+}
+static void refresh_loose(State::Loose& l, Handle h, const Spot3& pos)
+{
+    if (S.robbing && S.robbing->collecting && *S.robbing->collecting == l.what)
+        *S.robbing->collecting = h;
+    l.what = h, l.at = pos, l.seen = S.clock;
+}
+
+static int nearest_till(u32 site, int many, const Spot3& pos, int fallback)
+{
+    int best = fallback;
+    double least = 1e9;
+    for (int i = 0; i < many; i++) {
+        const double d = flat(till_place(site, i), pos);
+        if (d < least)
+            least = d, best = i;
+    }
+    return best;
+}
+
 static bool being_emptied(u32 site);
 static void sync_tills()
 {
@@ -34,7 +68,7 @@ static void sync_tills()
     const u32 site = S.robbing ? S.robbing->site : store_here(my_ped);
     if (site != S.till_site)
         S.till_site = site, S.tills.clear(), S.till_turn = 0, S.loose.clear();
-    std::erase_if(S.loose, [](const State::Loose& l) { return !exists(l.what); });
+    std::erase_if(S.loose, [](const State::Loose& l) { return !exists(l.what) && (l.given_up || S.clock - l.seen > 2.5); });
     if (site == 0)
         return;
     const int many = std::min(call("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "u32,i32->i32", {site, TILL}).i(), 16);
@@ -54,11 +88,17 @@ static void sync_tills()
     for (const Handle& h : around) { // the bundles are known by their model: whenever one lies there it counts, also long after
         const u32 model = static_cast<u32>(call("ENTITY::GET_ENTITY_MODEL", "h->u32", {h}).i());
         const auto bundle = std::find_if(std::begin(BUNDLES), std::end(BUNDLES), [&](const auto& one) { return one.first == model; });
-        if (bundle == std::end(BUNDLES) || call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {h}).yes() || std::any_of(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.what == h; }))
+        if (bundle == std::end(BUNDLES) || call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {h}).yes())
             continue;
+        const Spot3 pos = place_of(h);
+        if (State::Loose* known = find_loose(site, h, pos, bundle->second)) {
+            refresh_loose(*known, h, pos);
+            continue;
+        }
         const u32 item = static_cast<u32>(call("ENTITY::_GET_OBJECT_ITEM_HASH", "h->i32", {h}).i());
-        S.loose.push_back({site, till, h, bundle->second, item != 0 && size_of(item) != 0 ? item : MARKED_BILLS[0], false});
-        say(fmt("tills: a bundle of %d at till %d, item %08X", bundle->second, till, item));
+        const int owner = nearest_till(site, many, pos, till);
+        S.loose.push_back({site, owner, h, bundle->second, item != 0 && size_of(item) != 0 ? item : MARKED_BILLS[0], false, pos, S.clock});
+        say(fmt("tills: a bundle of %d at till %d, item %08X", bundle->second, owner, item));
     }
     if (S.clock - t.fell > 8 || ours) { // nothing going on: this is how it looks here
         t.around.clear();
@@ -86,17 +126,21 @@ static void sync_tills()
             t.around.erase(who_is(h));
             continue;
         }
-        if (std::any_of(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.what == h; })) // next to two tills
+        const Spot3 pos = place_of(h);
+        const int worth = bundle != std::end(BUNDLES) ? bundle->second : std::max(cash, 0);
+        if (State::Loose* known = find_loose(site, h, pos, worth)) { // next to two tills, or fresh handle for same bundle
+            refresh_loose(*known, h, pos);
             continue;
+        }
         if (size == 0)
             item = MARKED_BILLS[0];
-        S.loose.push_back({site, till, h, bundle != std::end(BUNDLES) ? bundle->second : std::max(cash, 0), item, false});
+        S.loose.push_back({site, nearest_till(site, many, pos, till), h, worth, item, false, pos, S.clock});
     }
 }
 
 static bool loose_here(u32 site)
 {
-    return std::any_of(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == site && !l.given_up && exists(l.what); });
+    return std::any_of(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == site && loose_alive(l); });
 }
 
 // How many more fit in the bag on their back, with what still has to go into it. Without a bag: as if it were an empty one.
@@ -128,6 +172,15 @@ static bool in_the_open(Handle partner, const Spot3& at)
 static void take_money(Handle partner, const Spot3& at)
 {
     Robbing& r = *S.robbing;
+    // Ambient cash bundle handles from props_near expire between frames; refresh live handles right before deleting.
+    for (const Handle& h : props_near(at, ONE_PILE))
+        if (exists(h) && !call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {h}).yes()) {
+            const u32 model = static_cast<u32>(call("ENTITY::GET_ENTITY_MODEL", "h->u32", {h}).i());
+            const auto bundle = std::find_if(std::begin(BUNDLES), std::end(BUNDLES), [&](const auto& one) { return one.first == model; });
+            const int worth = bundle != std::end(BUNDLES) ? bundle->second : std::max(call("ENTITY::_GET_LEFTOVER_LOOT_CASH_AMOUNT", "h->i32", {h}).i(), 0);
+            if (State::Loose* known = find_loose(r.site, h, place_of(h), worth))
+                refresh_loose(*known, h, place_of(h));
+        }
     static std::mt19937 dice{std::random_device{}()};
     const int hand = std::uniform_int_distribution<int>(1, 4)(dice) == 1 ? 2 : 3, room = room_for(partner);
     std::vector<std::pair<double, State::Loose*>> near;
@@ -168,19 +221,21 @@ static std::optional<Spot3> stand_for(Handle partner, const Spot3& at)
                 people.push_back(p);
     std::optional<Spot3> best;
     double least = 0;
-    for (int i = 0; i < 24; i++) {
-        const double out = i % 2 ? 1.05 : 0.75, turn = i / 2 * 0.5235987756;
+    for (int i = 0; i < 36; i++) {
+        const double out = 0.75 + (i % 3) * 0.40, turn = (i / 3) * 0.5235987756;
         const float x = static_cast<float>(at[0] + std::cos(turn) * out), y = static_cast<float>(at[1] + std::sin(turn) * out);
         const auto floor = floor_under(partner, x, y, floor_z + 0.5F, 1);
         if (!floor || std::fabs(*floor - floor_z) > 0.35F)
             continue;
         const float up = *floor + 1.35F;
-        if (const auto hit = ray(partner, {x, y, up, 0}, {at[0], at[1], up, 0}); hit && flat(hit->at, at) > 0.3)
+        if (const auto hit = ray(partner, {x, y, up, 0}, {at[0], at[1], at[2] + 0.15F, 0}); hit && flat(hit->at, at) > 0.3)
             continue;
         const Spot3 to = {x, y, *floor, 0};
         if (std::any_of(people.begin(), people.end(), [&](const Spot3& p) { return flat(p, to) < 0.55; }))
             continue;
-        const double way = flat(from, to) + (ray(partner, {from[0], from[1], from[2] + 0.2F, 0}, {x, y, *floor + 1.2F, 0}) ? 8 : 0);
+        // Waist-height ray catches counters that a chest-height ray passes over, so the front side wins when quickest.
+        const bool blocked = ray(partner, {from[0], from[1], from[2] + 0.2F, 0}, {x, y, *floor + 1.2F, 0}) || ray(partner, {from[0], from[1], from[2] - 0.55F, 0}, {x, y, *floor + 0.45F, 0});
+        const double way = flat(from, to) + (blocked ? 12 : 0);
         if (!best || way < least)
             best = to, least = way;
     }
@@ -208,11 +263,33 @@ static bool collect_loose(Handle partner)
             call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
         return true;
     };
+    // Asked for a bag, the game may walk them off, around the counter to the till. That goes on until the bag is out, but never past the end of
+    // the counter: that is when it stands between them and where they were asked.
+    const auto mind_asking = [&](const Spot3& from, double way, bool reach) {
+        if (r.asked_bag <= 0 || !robs_now(partner))
+            return;
+        const bool bag = on_back(partner);
+        const double asked = S.clock - r.asked_bag;
+        const bool around = std::hypot(from[0] - r.asked_from[0], from[1] - r.asked_from[1]) > 0.3 && ray(partner, {r.asked_from[0], r.asked_from[1], r.asked_from[2] - 0.55F, 0}, {from[0], from[1], from[2] - 0.55F, 0}).has_value();
+        if (!around && (reach || (!bag && asked < BAG_TIME)))
+            return;
+        say(fmt("tills: asking for the bag stopped after %.1f s, %.1f m from the money: %s", asked, way, bag ? "it is out" : around ? "they were going around the counter" : "it didn't come"));
+        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+        r.walk_money = 0;
+    };
     if (r.collecting) {
         const auto one = std::find_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.what == *r.collecting; });
         const double since = S.clock - r.collect_from;
         if (r.grab_from != NEVER) {
             r.doing = "taking the money";
+            if (one != S.loose.end() && robs_now(partner)) {
+                const Spot3 from = place_of(partner);
+                if (const double way = flat(from, exists(one->what) ? place_of(one->what) : one->at); way > GRAB_FROM) { // walked off meanwhile: not from there
+                    r.grab_from = r.in_reach = NEVER;
+                    mind_asking(from, way, false);
+                    return true;
+                }
+            }
             if (!r.grab_plays && S.clock - r.grab_from > 0.3) {
                 r.grab_plays = true;
                 if (!robs_now(partner)) // or the game has them reach for it already
@@ -224,16 +301,16 @@ static bool collect_loose(Handle partner)
             }
             if (S.clock - r.grab_from < (r.rush ? 0.8 : 1.1))
                 return true;
-            if (exists(*r.collecting))
-                take_money(partner, place_of(*r.collecting));
+            if (one != S.loose.end())
+                take_money(partner, exists(one->what) ? place_of(one->what) : one->at);
             return done();
         }
-        if (one == S.loose.end() || !exists(one->what)) {
+        if (one == S.loose.end() || !loose_alive(*one)) {
             say(fmt("tills: that bundle is gone, you are %.1f m from your partner", apart(player_ped(), partner)));
             return done();
         }
         r.doing = fmt("going to the money at till %d, %d bundles lie there", one->till, static_cast<int>(std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && !l.given_up; })));
-        const Spot3 from = place_of(partner), at = place_of(one->what);
+        const Spot3 from = place_of(partner), at = exists(one->what) ? place_of(one->what) : one->at;
         const double way = flat(from, at);
         const bool close = way < GRAB_FROM && std::fabs(at[2] - from[2]) < 1.6, reach = close && in_the_open(partner, at);
         r.walled = !close || reach ? NEVER : r.walled == NEVER ? S.clock : r.walled;
@@ -245,21 +322,31 @@ static bool collect_loose(Handle partner)
                 return true;
             say(fmt("tills: the money at till %d is behind something and there is no way around, left there", one->till));
             for (State::Loose& l : S.loose)
-                if (exists(l.what) && flat(place_of(l.what), at) < 1.5)
+                if (loose_alive(l) && flat(exists(l.what) ? place_of(l.what) : l.at, at) < 1.5)
                     l.given_up = true;
             return done();
         }
         r.in_reach = !reach ? NEVER : r.in_reach == NEVER ? S.clock : r.in_reach;
-        // The game's task takes a bag out as well. The money doesn't wait for that, only the last of it: without a bag it would be lost.
+        // The game's task takes a bag out as well, 1.4 to 1.6 s after it was asked for (seen in game). The money doesn't wait for that, only
+        // the last of it: without a bag it would be lost.
         const bool last = !being_emptied(r.site) && std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && !l.given_up; }) <= 3;
         const bool bag = on_back(partner);
-        if (reach && !bag && !robs_now(partner) && r.bag_asks < 6 && S.clock - r.asked_bag > 1.5) {
-            r.bag_asks++, r.asked_bag = S.clock;
-            say(fmt("tills: no bag on their back, asked for one (%d)", r.bag_asks));
-            call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, TILL, one->till, one->what, Handle{}, 0u, pace(), false});
+        if (reach && !bag && !robs_now(partner) && r.bag_asks < (last ? 6 : 2) && S.clock - r.asked_bag > 1.5) {
+            if (!exists(one->what))
+                for (const Handle& h : props_near(at, ONE_PILE))
+                    if (exists(h) && flat(place_of(h), at) < 0.02) {
+                        refresh_loose(*one, h, place_of(h));
+                        break;
+                    }
+            if (exists(one->what)) {
+                r.bag_asks++, r.asked_bag = S.clock, r.asked_from = from;
+                say(fmt("tills: no bag on their back, asked for one (%d)", r.bag_asks));
+                call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, 2, r.site, TILL, one->till, one->what, Handle{}, 0u, pace(), false});
+            }
         }
-        if (reach && (bag || S.clock - r.in_reach > (last ? 8 : BAG_WAIT))) {
-            if (!robs_now(partner))
+        mind_asking(from, way, reach);
+        if (reach && (bag || S.clock - r.in_reach > (last && r.bag_asks < 6 ? 8 : BAG_WAIT))) {
+            if (bag || !robs_now(partner)) // a bag that is just coming out isn't stopped
                 call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false}), turn_to(partner, at);
             r.grab_from = S.clock, r.grab_plays = false;
             return true;
@@ -267,11 +354,11 @@ static bool collect_loose(Handle partner)
         if (since > 22) {
             say(fmt("tills: no way to the money, %.1f m short", way));
             for (State::Loose& l : S.loose)
-                if (exists(l.what) && flat(place_of(l.what), at) < 1)
+                if (loose_alive(l) && flat(exists(l.what) ? place_of(l.what) : l.at, at) < 1)
                     l.given_up = true;
             return done();
         }
-        if (!reach && S.clock >= r.walk_money && (bag || !robs_now(partner) || since > 2)) { // or a bag is just coming out
+        if (!reach && S.clock >= r.walk_money && (bag || !robs_now(partner) || (since > 2 && S.clock - r.asked_bag > BAG_TIME))) { // or a bag is just coming out
             const bool stands = call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3;
             if (stands || r.walk_money == 0) {
                 r.stand_at = stand_for(partner, at);
@@ -289,22 +376,48 @@ static bool collect_loose(Handle partner)
         r.doing = "no more fits in their bag, the rest of the money waits";
         return true;
     }
+    const auto till_pouring = [&](int till) {
+        if (left_in(r.site, {TILL, till}) <= 0 || r.skipped.count({TILL, till}))
+            return false;
+        const auto it = r.tellers.find(till);
+        if (it == r.tellers.end() || !alive(it->second.who) || is_down(it->second.who))
+            return false;
+        const auto st = S.tills.find(till);
+        const bool dropped = st != S.tills.end() && S.clock - st->second.fell < 3;
+        return dropped || S.clock - it->second.since < 3;
+    };
     const State::Loose* best = nullptr;
-    for (const State::Loose& l : S.loose)
-        if (l.site == r.site && !l.given_up && exists(l.what) && !call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {l.what}).yes() && (!best || apart(partner, l.what) < apart(partner, best->what)))
-            best = &l;
-    if (!best)
+    int best_rank = 3; // 0: finish current pile, 1: completed full pile, 2: stalled/partial pile
+    double best_dist = 0;
+    const Spot3 p_at = place_of(partner);
+    for (const State::Loose& l : S.loose) {
+        if (l.site != r.site || !loose_alive(l) || (exists(l.what) && call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {l.what}).yes()))
+            continue;
+        const bool same = l.till == r.last_till;
+        const bool pouring = till_pouring(l.till);
+        if (!same && pouring)
+            continue; // wait for the teller to finish a full pile instead of grabbing 1 bundle and bouncing around
+        const int rank = same ? 0 : left_in(r.site, {TILL, l.till}) <= 0 ? 1 : 2;
+        const Spot3 pos = exists(l.what) ? place_of(l.what) : l.at;
+        const double dist = flat(p_at, pos);
+        if (!best || rank < best_rank || (rank == best_rank && dist < best_dist))
+            best = &l, best_rank = rank, best_dist = dist;
+    }
+    if (!best) {
+        r.last_till = -1;
         return false;
+    }
+    r.last_till = best->till;
     r.collecting = best->what, r.collect_from = S.clock, r.walk_money = 0, r.grab_from = r.in_reach = NEVER, r.bag_asks = 0;
     for (const u32 dictionary : dictionaries_of(AT_RECORDER.sets[0]))
         call("STREAMING::REQUEST_ANIM_DICT", "u32->", {dictionary});
-    say(fmt("tills: to the money at till %d, %.1f m away, item %08X", best->till, apart(partner, best->what), best->item));
+    say(fmt("tills: to the money at till %d, %.1f m away, item %08X", best->till, best_dist, best->item));
     return true;
 }
 
 static bool money_lies(u32 site)
 {
-    return std::any_of(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == site && !l.given_up && exists(l.what) && !call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {l.what}).yes(); });
+    return std::any_of(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == site && loose_alive(l) && (!exists(l.what) || !call("ENTITY::IS_ENTITY_ATTACHED", "h->b", {l.what}).yes()); });
 }
 
 // Everyone at a till with something in it is told to empty it, all at once and as soon as the robbery begins, the way the game's scripts have
@@ -320,7 +433,14 @@ static void tell_tellers(Handle my_ped, Handle partner)
     if (tills.empty())
         return;
     for (const Thing& till : {tills[static_cast<size_t>(r.till_turn++) % tills.size()]}) { // one a turn: looking for people is slow
-        const auto who = at_the_till(my_ped, partner, r.site, till);
+        const auto existing = r.tellers.find(till.second);
+        const Spot3 t_pos = till_place(r.site, till.second);
+        // Keep the same teller while they are still alive at this till so a nearby ped doesn't reset and interrupt them mid-empty.
+        std::optional<Handle> who;
+        if (existing != r.tellers.end() && alive(existing->second.who) && !is_down(existing->second.who) && flat(place_of(existing->second.who), t_pos) < 3.5)
+            who = existing->second.who;
+        else
+            who = at_the_till(my_ped, partner, r.site, till);
         if (!who || is_police(*who) || (is_guard(*who) && !gave_up(*who)))
             continue;
         const int left = left_in(r.site, till);
@@ -328,7 +448,7 @@ static void tell_tellers(Handle my_ped, Handle partner)
         if (told.who != *who)
             told = Robbing::Told{*who, 0, S.clock};
         if (left != told.left)
-            told.left = left, told.since = S.clock, told.next = std::max(told.next, S.clock + 6);
+            told.left = left, told.since = S.clock, told.next = std::max(told.next, S.clock + 8);
         if (told.orders == 0)
             told.next = 0;
         if (S.clock - told.since > TELLER_TIME) {
@@ -374,7 +494,12 @@ static void wait_at_till(Handle partner)
         if (left_in(r.site, {TILL, till}) > 0 && !r.skipped.count({TILL, till}))
             if (const Spot3 at = till_place(r.site, till); !best || flat(from, at) < flat(from, *best))
                 best = at;
-    if (best && flat(from, *best) > 2 && call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3)
-        if (const auto stand = stand_for(partner, *best))
-            walk_to(partner, *stand);
+    if (best && call("ENTITY::GET_ENTITY_SPEED", "h->f32", {partner}).f() < 0.3) {
+        if (flat(from, *best) > 2.2) {
+            if (const auto stand = stand_for(partner, *best))
+                walk_to(partner, *stand);
+        } else {
+            turn_to(partner, *best);
+        }
+    }
 }

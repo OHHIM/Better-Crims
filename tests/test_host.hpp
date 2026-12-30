@@ -68,7 +68,8 @@ bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out
         else if (g_word.count(a.a) && (t == "u64" || !std::strncmp(name, "PAD::", 5))) lua_pushstring(L, g_word[a.a].c_str());
         else lua_pushnumber(L, static_cast<double>(static_cast<u32>(a.a)));
     }
-    const bool fine = lua_pcall(L, static_cast<int>(n) + 2, returns == "v3" ? 3 : 1, 0) == 0;
+    const int nret = returns == "v3" ? 3 : returns == "i32,h" ? 2 : 1;
+    const bool fine = lua_pcall(L, static_cast<int>(n) + 2, nret, 0) == 0;
     if (!fine) {
         why = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
         // a check inside the pretend game (assert) is a mistake of the mod, "boom" is a game function that fails
@@ -84,6 +85,11 @@ bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out
         if (returns == "v3") {
             const float v[4] = {float(lua_tonumber(L, -3)), float(lua_tonumber(L, -2)), float(lua_tonumber(L, -1)), 0};
             std::memcpy(out.r, v, 16);
+        } else if (returns == "i32,h") {
+            out.r[0] = static_cast<u32>(static_cast<int64_t>(lua_tonumber(L, -2)));
+            size_t size = 0;
+            const char* s = lua_tolstring(L, -1, &size);
+            if (size == 16) std::memcpy(out.r + 1, s, 16);
         } else if (returns == "h") {
             size_t size = 0;
             const char* s = lua_tolstring(L, -1, &size);
@@ -136,6 +142,14 @@ u64 run(u64 at, u64 a, u64 b, u64 c, u64 d)
     const u64 out = static_cast<u64>(lua_tonumber(L, -1));
     lua_pop(L, 1);
     return out;
+}
+u64 run5(u64 at, u64 a, u64 b, u64 c, u64 d, u64 e)
+{
+    if (e >= 0x700000000000) {
+        uint8_t one = 1;
+        std::memcpy(reinterpret_cast<void*>(e), &one, 1);
+    }
+    return run(at, a, b, c, d);
 }
 void log(const std::string& line) { field({"log"}); lua_pushstring(L, line.c_str()); run_lua(1, 0); }
 double seconds() { field({"time", "clock"}); run_lua(0, 1); const double t = lua_tonumber(L, -1); lua_pop(L, 1); return t; }

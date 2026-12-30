@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -121,6 +122,7 @@ bool call(const char* name, const char* sig, const Arg* args, size_t n, Ret& out
 bool read(u64 at, void* to, size_t size, bool store);
 bool starts(u64 at, const char* bytes); // is that code of the game still what it was?
 u64 run(u64 at, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0); // calls a function of the game
+u64 run5(u64 at, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0, u64 e = 0);
 bool write(u64 at, const void* from, size_t size); // into the game, false when it did not work
 void log(const std::string& line);
 double seconds();
@@ -190,7 +192,7 @@ void plain(const std::string& text, double left, double top, double size, const 
 void label(const std::string& text, double left, double top, double size); // like the words of a hint, from the left
 } // namespace ui
 
-constexpr const char* VERSION = "1.12.27";
+constexpr const char* VERSION = "1.12.60";
 constexpr u32 JASON = 0x072B3FF4, LUCIA = 0xD058819F;
 constexpr u32 LONGARM = 0x92D62A42; // joaat("longarm"), what the game calls every long gun
 constexpr int SLOT_1 = 9, SLOT_2 = 10; // where the two long guns are carried: the wheel's left tile, its bottom tile
@@ -256,7 +258,7 @@ struct Stow { double from, by; };
 struct Stowed { u32 weapon; double at; };
 struct Outfit { u32 hash; u32 handle; bool saved; u32 number; };
 struct Worn { std::set<u64> items; int count = 0; bool hot = false; };
-struct Change { u32 character; double by; bool forced; bool waiting; int same; double load_by = 0, again = 0; }; // same: outfits in a row that changed nothing; load_by, again: clothes of it are being loaded
+struct Change { u32 character; double by; bool forced; bool waiting; int same; double load_by = 0, again = 0; std::set<u32> skipped{}; }; // same: outfits in a row that changed nothing; load_by, again: clothes of it are being loaded; skipped: unloaded slots skipped this change
 struct Dressing { u32 character; Handle ped; Outfit outfit; std::optional<int> look; std::vector<u64> body; Change todo; double by; std::optional<Worn> before; std::optional<double> check_at; };
 struct Bag { Guid id; Handle entity; const char* where; int fill; bool own = false; }; // own: a thing with an inventory of its own
 struct Handing { std::optional<Guid> id; bool forced; double by; std::optional<double> sent; std::set<Guid> theirs; std::string mine, why;     Guid gave = {}; // the bag on its way, and what was in it
@@ -284,7 +286,14 @@ struct Head { u64 mask = 0, hat = 0, glasses = 0; std::vector<u32> all; std::set
 struct MaskEvent { u64 old, now; double at; std::set<u32> clothes; };
 struct Masking { bool on; double by; std::vector<u32> seen{}; double since = 0; int tries = 0; std::optional<int> look{}; double load_by = 0; std::optional<double> check{}; u32 active = 0; std::vector<u64> saved{}; };
 
-struct Seating { Handle vehicle; bool shuffle; double from, by, next; bool apart = false; int asked = 1, back = 0; double sat = NEVER, other = NEVER; }; // apart: taken out of your group; other: when you ordered something else
+struct Seating {
+    Handle vehicle; bool shuffle; double from, by, next; bool apart = false; int asked = 1, back = 0; double sat = NEVER, other = NEVER;
+    bool unlocking = false, car_ordered = false, car_key_cloner = false, car_blocked = false, car_anim = false;
+    double car_since = NEVER, car_ordered_at = NEVER, enter_at = NEVER;
+    u32 car_action = 0x1FFFF, car_state = 0, car_verdict = 0, car_prop_req = 0;
+    Handle car_prop{};
+    int car_item = -1;
+}; // apart: taken out of your group; other: when you ordered something else; unlocking: locked car, partner goes to passenger door for the unlock prompt
 
 // Your partner empties a store. A thing is a till or a display case: its kind and its number there.
 struct Robbing {
@@ -293,7 +302,7 @@ struct Robbing {
     struct Told { Handle who; double next = 0, since = 0; int orders = 0, left = -1; };
     std::map<int, Told> tellers = {}; // who was told to empty which till
     double next_tellers = 0;
-    int till_turn = 0;
+    int till_turn = 0, last_till = -1;
     bool deaf = false; // to what goes on around them
     std::optional<Handle> collecting = std::nullopt; // money that lies around
     double collect_from = 0, till_done = NEVER;
@@ -301,6 +310,7 @@ struct Robbing {
     double next_wait = 0;
     double grab_from = NEVER, walk_money = 0, in_reach = NEVER, asked_bag = 0, walled = NEVER; // in_reach: of the money, since
     int bag_asks = 0;
+    std::array<float, 4> asked_from = {}; // where they stood when the bag was asked for
     bool grab_plays = false;
     int money_taken = 0, bundles = 0;
     bool told_money = false;
@@ -424,6 +434,8 @@ struct Securing {
     double full_at = 0; // when it is full, as the shot should fall
     bool aims = false;
     bool aimed_twice = false;
+    bool around = false, been_around = false; // moving for a clear shot at a guard, once for each
+    const char* part = ""; // of the guard, where the shot goes
     bool drawn = false, pressed_on = false; // the gun put in their hands; told a second time to fire
     bool single = false, other_side = false; // one door is all: your order to unlock it; tried from its other side as well
     struct Sent { Handle who; double at = -100; int times = 0; };
@@ -435,6 +447,8 @@ struct Securing {
     size_t dictionary = 0; // of those the clip can be in
     double clip_from = NEVER, next_away = 0;
     std::optional<Handle> guard, hunted;
+    std::vector<Handle> chosen; // without a panel or recorder: the guards your partner takes, the others are yours
+    double line_from = NEVER; // someone stands between them and that guard since
     double breather = 0, next_look = 0, next_people = 0, next_push = 0;
     bool inside = false; // they went through a door: ways found from outside say nothing any more
     bool sent_on = false; // in an open door they stood still in
@@ -466,7 +480,7 @@ struct State {
     std::optional<Scouting> scouting, scouted; // the second: of the other thing there, from when that was the nearest
     struct Till { int left = -1, full = 0; double fell = -100; std::set<u64> around; };
     std::set<u64> put_down; // guards your partner took out
-    struct Loose { u32 site; int till; Handle what; int worth; u32 item; bool given_up; }; // money somebody took out of a till
+    struct Loose { u32 site; int till; Handle what; int worth; u32 item; bool given_up; std::array<float, 4> at{}; double seen = 0; }; // money somebody took out of a till
     u32 till_site = 0;
     int till_turn = 0;
     std::map<int, Till> tills;
@@ -482,7 +496,7 @@ struct State {
     double next_page = 0;
     std::string page_told; // what the page in the pause menu knows
     bool asking_free = false; // the key that chose the row is up again
-    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"together", false}, {"masks", false}, {"first", false}, {"seat", false}, {"rob", false}, {"secure", false}, {"debug", false}}; // off until you turn them on
+    std::map<std::string, bool> on{{"trunk", false}, {"clothes", false}, {"always", false}, {"loot", false}, {"boot", false}, {"together", false}, {"masks", false}, {"first", false}, {"seat", false}, {"rob", false}, {"secure", false}, {"glow", false}, {"debug", false}}; // off until you turn them on
     bool r3_down = true; // R3 while aiming
     int look = THIRD;
     bool optic = false;
@@ -499,6 +513,10 @@ struct State {
     int order_noted = -1; // what the settings say: is there an order?
     bool mend_partner = false;
     std::optional<Alert> alert; // the guard they are about to shoot
+    std::vector<Handle> glowing; // the guards your partner chose, while the game has them lit up for us
+    std::vector<Handle> no_blue; // of those, the ones kept out of the blue of focus mode by us
+    std::vector<Handle> watched; // the guards that stood in the room at the last order, for the log: who took them down
+    double last_shot_ago = 0, order_over = NEVER, shot_said = NEVER; // for the log: your partner's shots, also after an order
     struct Notice { std::string text; double from = 0; };
     std::optional<Notice> notice; // a few small words near the bottom of the screen, for a moment
     std::optional<RushHint> rush_hint; // while you aim at your partner with empty hands
@@ -508,7 +526,7 @@ struct State {
     int no_wall = 0;
     double third_by = NEVER; // by when it should be third person
     double l3_at = NEVER, r3_at = NEVER, click_at = NEVER, tap_from = NEVER, ask_at = NEVER; // left stick with the right one is Focus, not a click for the view
-    bool game_down = false, blocking = false;
+    bool game_down = false, blocking = false, reset_cam = false;
     double clock = 0;
     double awake = 0; // the same, but it stands still during cutscenes
     std::deque<std::string> queue; // the log takes 16 lines a tick
@@ -555,6 +573,8 @@ struct State {
     std::optional<MineBefore> mine_before;
     bool mine_changed = false;
     std::map<u32, u32> last_given;
+    std::map<u32, std::map<u32, double>> skip_outfit; // unloaded/broken slots put on cooldown
+    std::set<u32> logged_slots;
     bool forced = false; // the button in the menu
     double next_look = 0;
     // bags
@@ -590,6 +610,7 @@ struct State {
     bool swept = false; // rows left by an older version are gone
     std::string kept;
     u32 like = 0, crims_number = 0; // the row ours are placed like; the number of the button
+    bool like_floats = true; // whether the game's rows floated before the Crims page took over
     Handle moved_over; // the vehicle your partner drives by the game's order, while L2 had them move over
     int drive_prompt = 0; // "You drive" for them, when the game doesn't have it in the menu then
     bool cross_down = false;
@@ -600,6 +621,9 @@ struct State {
     double answer_from = 0;
     bool other_down = false;
     std::optional<Seating> seating;
+    bool tri_unlock_down = false;
+    double unlock_clear_until = NEVER;
+    Handle unlock_clear_veh;
     bool call_out = false, mend_group = true;
     double mend_at = NEVER; // when to see to it that your partner follows you again
     double next_seating = 0, rows_at = NEVER;
@@ -1834,8 +1858,11 @@ static void differences(const Worn& a, const Worn& b, int& gone, int& fresh)
         fresh += a.items.count(item) ? 0 : 1;
 }
 
-// The next saved outfit after the one they wear, wrapping round, that the law doesn't recognise.
-static std::optional<Outfit> next_outfit(u32 character, Handle ped, std::string& why)
+// The next saved outfit after the one they wear, wrapping round, that is non-empty and the law doesn't recognise.
+// Resolves each slot through PERSCHAR::_GET_HANDLE_OF_PERSCHAR_OUTFIT so ExtendedShops's hook sees the request and
+// supplies/loads NPC-clothing outfits, skips empty saved slots, and avoids slots that recently failed to load while
+// other working saved outfits exist.
+static std::optional<Outfit> next_outfit(u32 character, Handle ped, std::string& why, const std::set<u32>& skipped, int* others_left = nullptr)
 {
     const auto list = outfits_of(character);
     if (!list) {
@@ -1847,7 +1874,7 @@ static std::optional<Outfit> next_outfit(u32 character, Handle ped, std::string&
     const auto given = S.last_given.find(character);
     u32 at = given != S.last_given.end() ? given->second : 0;
     for (const Outfit& o : *list) {
-        if (o.saved && o.handle != 0 && (o.handle & 0xFFFF) != 0xFFFF) {
+        if (o.saved && o.hash != 0) {
             saved.push_back(o);
             if (o.hash == now)
                 at = o.number;
@@ -1856,10 +1883,38 @@ static std::optional<Outfit> next_outfit(u32 character, Handle ped, std::string&
     std::stable_sort(saved.begin(), saved.end(), [&](const Outfit& a, const Outfit& b) {
         return (a.number > at) != (b.number > at) ? a.number > at : a.number < b.number;
     });
-    for (const Outfit& o : saved)
-        if (o.hash != now && !recognised(ped, static_cast<int>(o.handle)))
-            return o;
-    why = saved.empty() ? "no saved outfits" : "the police recognise every saved outfit";
+    const auto& cool = S.skip_outfit[character];
+    int nonempty = 0;
+    std::string summary;
+    std::vector<Outfit> ready, cooled;
+    for (Outfit o : saved) {
+        const Ret live = call("PERSCHAR::_GET_HANDLE_OF_PERSCHAR_OUTFIT", "u32,u32->i32", {character, o.hash});
+        if (live.ok && live.u() != 0 && (live.u() & 0xFFFF) != 0xFFFF)
+            o.handle = live.u();
+        const bool valid = o.handle != 0 && (o.handle & 0xFFFF) != 0xFFFF;
+        const size_t n = valid ? items_in(static_cast<int>(o.handle)).size() : 0;
+        const auto it = cool.find(o.hash);
+        const bool on_cool = it != cool.end() && S.clock < it->second;
+        summary += fmt(" #%u(%zu%s%s)", o.number, n, o.hash == now ? ",now" : "", on_cool ? ",skip" : "");
+        if (n == 0)
+            continue;
+        nonempty++;
+        if (o.hash == now || skipped.count(o.hash) || recognised(ped, static_cast<int>(o.handle)))
+            continue;
+        if (on_cool)
+            cooled.push_back(o);
+        else
+            ready.push_back(o);
+    }
+    const auto& pool = !ready.empty() ? ready : cooled;
+    if (S.logged_slots.insert(character).second || pool.empty())
+        say(fmt("clothes: %s saved slots:%s", who(character), summary.empty() ? " none" : summary.c_str()));
+    if (!pool.empty()) {
+        if (others_left)
+            *others_left = static_cast<int>(pool.size()) - 1;
+        return pool.front();
+    }
+    why = saved.empty() ? "no saved outfits" : nonempty == 0 ? "all saved outfits are empty" : !skipped.empty() ? "no other saved outfit could be loaded" : "the police recognise every saved outfit";
     return std::nullopt;
 }
 
@@ -1871,7 +1926,7 @@ constexpr size_t BODY_MIN = 20; // fewer items than this is not one
 // The game only takes clothes that are loaded. Clothes that a shop mod brings in from other people come and go (seen in game,
 // 25 Dec 2026: refused, and taken a moment later), so then they are asked for and tried again for a while.
 constexpr const char* NOT_LOADED = " items are not loaded";
-constexpr double LOAD_WAIT = 20;
+constexpr double LOAD_WAIT = 20, SKIP_WAIT = 4, OUTFIT_COOLDOWN = 300;
 static std::optional<int> put_together(u32 character, Handle ped, const Outfit& outfit, std::vector<u64>& body, std::string& why)
 {
     const Ret made = call("MISC::_REQUEST_OUTFIT_COLLECTION", "->i32");
@@ -1880,35 +1935,63 @@ static std::optional<int> put_together(u32 character, Handle ped, const Outfit& 
         return std::nullopt;
     }
     const int look = made.i();
-    if (call("MISC::_COPY_APPEARANCE_OF_PED_TO_OUTFIT_COLLECTION", "h,i32->b", {ped, look}).yes())
-        body = items_in(look);
-    if (body.size() < BODY_MIN) { // not there on the ped: take the one the game keeps
+    const std::vector<u64> clothes = items_in(static_cast<int>(outfit.handle));
+    const bool full_outfit = clothes.size() >= BODY_MIN;
+    bool from_body = false;
+    if (!full_outfit) {
+        // Clothes-only overlay: start from the game's clean stored body (0x3DB5F65A) so items from the
+        // previous outfit never leak into look; fall back to the ped's appearance if BODY is unavailable.
         const Ret kept = call("PERSCHAR::_GET_HANDLE_OF_PERSCHAR_OUTFIT", "u32,u32->i32", {character, BODY});
-        const std::vector<u64> list = kept.ok && (kept.u() & 0xFFFF) != 0xFFFF ? items_in(kept.i()) : std::vector<u64>{};
-        if (list.size() >= BODY_MIN) {
-            for (const u64 item : list)
+        const std::vector<u64> kept_list = kept.ok && (kept.u() & 0xFFFF) != 0xFFFF ? items_in(kept.i()) : std::vector<u64>{};
+        if (kept_list.size() >= BODY_MIN) {
+            for (const u64 item : kept_list)
                 call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "i32,u64->b", {look, item});
             body = items_in(look);
+            from_body = body.size() >= BODY_MIN;
         }
+        if (!from_body && call("MISC::_COPY_APPEARANCE_OF_PED_TO_OUTFIT_COLLECTION", "h,i32->b", {ped, look}).yes())
+            body = items_in(look);
     }
-    const std::vector<u64> clothes = items_in(static_cast<int>(outfit.handle));
-    if (body.size() < BODY_MIN) {
+    if (!full_outfit && body.size() < BODY_MIN) {
         why = "their body could not be read";
     } else if (clothes.empty()) {
         why = "the outfit is empty";
     } else {
-        for (const u64 item : clothes)
-            call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "i32,u64->b", {look, item});
+        std::vector<u64> refused_items;
+        for (const u64 item : clothes) {
+            if (!call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "i32,u64->b", {look, item}).yes())
+                refused_items.push_back(item);
+        }
         const std::vector<u64> list = items_in(look);
+        if (full_outfit)
+            body = list;
         const std::set<u64> have(list.begin(), list.end());
-        int missing = 0;
-        for (const std::vector<u64>* part : {&std::as_const(body), &clothes})
-            for (const u64 item : *part)
-                missing += have.count(item) ? 0 : 1;
-        if (missing > 0)
+        int refused = 0, missing = 0, body_kept = 0;
+        u64 first_refused = 0;
+        for (const u64 item : body)
+            body_kept += have.count(item) ? 1 : 0;
+        for (const u64 item : refused_items) {
+            if (!have.count(item)) {
+                if (first_refused == 0)
+                    first_refused = item;
+                refused++;
+            }
+        }
+        for (const u64 item : clothes)
+            missing += have.count(item) ? 0 : 1;
+        if (body_kept < static_cast<int>(BODY_MIN))
+            why = "their body could not be kept";
+        else if (refused > 0)
+            why = std::to_string(refused) + NOT_LOADED + fmt(" (first %016llX)", static_cast<unsigned long long>(first_refused));
+        else if (missing >= static_cast<int>(clothes.size()))
             why = std::to_string(missing) + NOT_LOADED;
+        else if (missing > 0)
+            say(fmt("clothes: outfit %u had %d item(s) replaced by another item in the same outfit, continuing", outfit.number, missing));
     }
-    say(fmt("clothes: %s's body has %d items, outfit %u has %d", who(character), static_cast<int>(body.size()), outfit.number, static_cast<int>(clothes.size())) + (why.empty() ? "" : ": " + why));
+    if (full_outfit)
+        say(fmt("clothes: %s's outfit %u has %d items (full)", who(character), outfit.number, static_cast<int>(clothes.size())) + (why.empty() ? "" : ": " + why));
+    else
+        say(fmt("clothes: %s's body has %d items (%s), outfit %u has %d", who(character), static_cast<int>(body.size()), from_body ? "clean" : "ped", outfit.number, static_cast<int>(clothes.size())) + (why.empty() ? "" : ": " + why));
     if (!why.empty()) {
         release(look);
         return std::nullopt;
@@ -1932,8 +2015,11 @@ static void dress()
     Dressing& d = *S.dressing;
     const std::string name = who(d.character);
     if (d.check_at) {
+        if (S.clock >= *d.check_at - 1.5)
+            release_look();
         if (S.clock < *d.check_at)
             return;
+        release_look();
         const Dressing done = std::move(d);
         S.dressing.reset();
         const auto after = worn_by(done.ped, true);
@@ -1984,8 +2070,7 @@ static void dress()
         S.last_given[d.character] = d.outfit.number;
     }
     say(fmt("clothes: %s puts on saved outfit %u (%08X): %s", name.c_str(), d.outfit.number, d.outfit.hash, tf(ok)));
-    release_look();
-    d.check_at = S.clock + 3;
+    d.check_at = S.clock + 3; // keep look alive while the game finishes applying it; released when check_at fires
 }
 
 // Returns true when there is nothing left to do.
@@ -2007,7 +2092,8 @@ static bool change_partner(Change& todo, Handle ped)
         return false;
     }
     std::string why;
-    const auto outfit = next_outfit(todo.character, ped, why);
+    int others_left = 0;
+    const auto outfit = next_outfit(todo.character, ped, why, todo.skipped, &others_left);
     if (!outfit) {
         say("clothes: " + name + ": " + why);
         show(name + " can't change: " + why);
@@ -2015,14 +2101,27 @@ static bool change_partner(Change& todo, Handle ped)
     }
     std::vector<u64> body;
     const auto look = put_together(todo.character, ped, *outfit, body, why);
-    if (!look && why.find(NOT_LOADED) != std::string::npos && (todo.load_by == 0 || S.clock < todo.load_by)) {
+    if (!look && why.find(NOT_LOADED) != std::string::npos) {
+        const double wait = others_left > 0 ? SKIP_WAIT : LOAD_WAIT;
         if (todo.load_by == 0)
-            todo.load_by = S.clock + LOAD_WAIT, todo.by = std::max(todo.by, todo.load_by + 1);
-        call("VISE::_LOAD_OUTFIT_COLLECTION", "i32->b", {static_cast<int>(outfit->handle)}); // only loads; it is the game's, so it is never released
-        todo.again = S.clock + 1;
-        return false;
+            todo.load_by = S.clock + wait, todo.by = std::max(todo.by, todo.load_by + 1);
+        if (S.clock < todo.load_by) {
+            call("PERSCHAR::_GET_HANDLE_OF_PERSCHAR_OUTFIT", "u32,u32->i32", {todo.character, outfit->hash});
+            call("VISE::_LOAD_OUTFIT_COLLECTION", "i32->b", {static_cast<int>(outfit->handle)}); // only loads; it is the game's, so it is never released
+            todo.again = S.clock + 1;
+            return false;
+        }
+        if (others_left > 0) {
+            say(fmt("clothes: skipping outfit %u (%s), trying next", outfit->number, why.c_str()));
+            todo.skipped.insert(outfit->hash);
+            S.skip_outfit[todo.character][outfit->hash] = S.clock + OUTFIT_COOLDOWN;
+            todo.load_by = 0;
+            todo.again = 0;
+            return false;
+        }
     }
     if (!look) {
+        S.last_given[todo.character] = outfit->number; // don't stay stuck on a broken slot next time
         show(name + " can't change: " + why);
         return true;
     }
@@ -2087,13 +2186,15 @@ static void watch_me(u32 me, Handle my_ped, u32 partner)
             return; // look again when it is all on
         }
     }
-    if (S.mine_changed) {
+    if (S.mine_changed && !any_wheel()) {
         S.mine_changed = false;
         const auto now = worn_by(my_ped, true);
         if (now && now->hot)
             say("clothes: the police recognise your new clothes, so your partner stays as they are");
-        else
+        else if (!S.change || S.change->character != partner)
             S.change = Change{partner, S.clock + 60, false, false, 0};
+        else
+            S.change->by = std::max(S.change->by, S.clock + 60);
     }
 }
 
@@ -3178,7 +3279,8 @@ static void give_page()
         {HEADER, "", "Orders", ""},
         on("seat", "Passenger seat", "On the Crims page of your partner's menu: they get into the passenger seat of the car you stand next to, or else the last one you used, and wait for you. Not in missions."),
         on("rob", "Rob the place", "On the Crims page of your partner's menu, in stores: they smash the cases and fill their bag until nothing is left, and hand you the bag when it is full. Not in missions."),
-        on("secure", "Disable the security", "On the Crims page of your partner's menu, in stores with an alarm or a camera recorder: they open locked doors on the way with a snap gun, switch the alarm off and take the tape. No gun in their hands. A guard in the back gets a shot in the leg. Not in missions.")}};
+        on("secure", "Disable the security", "On the Crims page of your partner's menu, in stores with an alarm or a camera recorder: they open locked doors on the way with a snap gun, switch the alarm off and take the tape. No gun in their hands. A guard in the back gets a shot in the leg. Not in missions."),
+        on("glow", "Glow on the guard", "The guards your partner takes out glow pink, until they are down.")}};
     page::Tab camera{"Camera", {
         {HEADER, "", "First person", ""},
         on("first", "First person", "Click R3 to go to first person and back. While you aim it goes round: third person, down the sights or scope, first person. Hold R3 to look behind."),
@@ -3188,7 +3290,7 @@ static void give_page()
         {SLIDER, "menu_x", "From the left", "Where the menu floats in first person, in percent of the screen's width.", menu_part("menu_x", MENU_X), 5, 95, MENU_X},
         {SLIDER, "menu_y", "From the top", "Where the menu floats in first person, in percent of the screen's height.", menu_part("menu_y", MENU_Y), 5, 95, MENU_Y}}};
     page::Tab debug{"Debug", {
-        {HEADER, "", "For testing", ""},
+        {HEADER, "", std::string("Better Crims ") + VERSION, ""},
         on("debug", "Show what they are doing", "In a store: their order, the places and doors they try, their way and their bag on the screen. The End key does the same. Off again after a restart."),
         {HEADER, "", "Go to a store", ""},
         {page::ACTION, "warp_bank", "Go to the nearest bank", "For testing: puts you and your partner inside the nearest one you aren't at yet. On foot, and not in a mission."},
@@ -3273,6 +3375,7 @@ static void make_menu()
     host::menu_toggle("seat", "Send partner to the passenger seat", "Hold D-pad right for your partner's menu, press R2 for Crims, then Cross: they get into the passenger seat of the car you stand next to, or else the last one you used, and wait for you. The same again: they get out. Not in missions.", S.on["seat"]);
     host::menu_toggle("rob", "Tell your partner to rob the place", "In a store, hold D-pad right for your partner's menu, press R2 for Crims, then Triangle: they empty the display cases and tills into their stash bag until nothing is left, and hand you the bag when it is full. The same again, or any other order: they stop. Not in missions.", S.on["rob"]);
     host::menu_toggle("secure", "Tell your partner to disable the security", "In a store with an alarm or a camera recorder, hold D-pad right for your partner's menu, press R2 for Crims, then Circle: they open locked doors on the way with a snap gun, switch the alarm off and take the tape out of the recorder. No gun in their hands. A guard in the back gets a shot in the leg and lives. The same again, or any other order: they stop. Not in missions.", S.on["secure"]);
+    host::menu_toggle("glow", "Glow on the guard they shoot", "The guards your partner takes out glow pink, until they are down.", S.on["glow"]);
     host::menu_number("menu_x", "Partner's menu in first person: from the left", "Where it floats in first person, in percent of the screen's width.", menu_part("menu_x", MENU_X), 5, 95);
     host::menu_number("menu_y", "Partner's menu in first person: from the top", "Where it floats in first person, in percent of the screen's height.", menu_part("menu_y", MENU_Y), 5, 95);
     host::menu_action("debug_page", "Debug...", "For testing: what your partner does in a store on the screen, and the ways to the security.");
@@ -3287,6 +3390,7 @@ static void make_menu()
     host::menu_action("binds_reset", "Back to the normal buttons", "All buttons and keys as they were when you installed the mod.");
     host::menu_page(2);
     host::menu_action("debug_back", "< Back", "To the rest of Better Crims.");
+    host::menu_action("version_info", (std::string("Version: ") + VERSION).c_str(), "Currently loaded Better Crims build.");
     host::menu_toggle("debug", "Show what your partner is doing in a store", "For testing: the order, the case they are at, their way there, their tasks and their bag, on the screen. The End key does the same. Off again after a restart.", S.on["debug"]);
     host::menu_action("route_info", "Route: no store near", "The store you are at, and its way in to the alarm.");
     host::menu_action("route_clear", "Clear the routes and look again", "Forgets the ways in that were found at the store you are at, and looks for them again from where your partner is.");
@@ -3362,7 +3466,17 @@ static bool has_optic(Handle ped)
 }
 
 static bool in_first() { return call("CAMERA::_IS_IN_FULL_FIRST_PERSON_MODE", "->b").yes(); }
-static void show_first(bool on) { call("CAMERA::_SET_VIEW_MODE_FIRST_PERSON", "b->", {on}); }
+static void show_first(bool on)
+{
+    call("CAMERA::_SET_VIEW_MODE_FIRST_PERSON", "b->", {on});
+    if (!on) {
+        // Snap third-person camera forward so an R3 tap's Look Behind or stale yaw doesn't start it facing backward.
+        call("CAMERA::_RESET_GAMEPLAY_CAM_HEADING_AND_PITCH", "->");
+        S.reset_cam = true;
+    } else {
+        S.reset_cam = false;
+    }
+}
 
 static void go_to(int view, const char* why)
 {
@@ -3409,6 +3523,10 @@ static void sync_first()
             show_first(false);
         }
         return;
+    }
+    if (S.reset_cam && !in_first()) {
+        call("CAMERA::_RESET_GAMEPLAY_CAM_HEADING_AND_PITCH", "->");
+        S.reset_cam = false;
     }
     if (own) { // third person and first person, also while you aim
         S.tap_from = S.click_at = NEVER;
@@ -3664,9 +3782,14 @@ static void mend()
     say(std::string("seat: ") + what);
 }
 
+static void drop_car_unlock(u32& handle, Handle my_ped);
+static void stop_car_work(Handle partner, Seating& s);
+
 static void end_seating(const std::string& why, double wait = 0)
 {
     say("seat: over, " + why);
+    drop_car_unlock(S.seating->car_action, player_ped());
+    stop_car_work(partner_now(), *S.seating);
     if (S.seating->apart || S.seating->sat != NEVER)
         S.mend_at = S.clock + wait, S.mend_group = S.seating->apart;
     S.seating.reset();
@@ -3837,29 +3960,32 @@ static u64 row_record(u32 kind)
     return 0;
 }
 
-static void place_prompt()
+static void place_prompt(const std::vector<u32>& extra = {})
 {
     constexpr u32 FLOATS = 4, HOLD = 0x98E6E599; // the row of D-pad right itself is always in the corner
     constexpr u64 SPOT = 0x40, FLAGS = 0x50;
     std::optional<bool> floats;
     float at[3] = {};
-    for (u32 kind : MENU_ROWS) {
-        const bool mine = (S.drive_prompt > 0 && kind == CROSS_PROMPT) || (S.like != 0 && kind != S.like);
-        u32 flags = 0;
-        if (const u64 record = kind == HOLD || mine || (S.like == 0 && find_prompt(kind) == 0) ? 0 : row_record(kind); record != 0 && peek(record + FLAGS, &flags, 4)) {
-            floats = (flags & FLOATS) != 0;
-            peek(record + SPOT, at, 12);
-            break;
+    if (!S.crims) {
+        for (u32 kind : MENU_ROWS) {
+            const bool mine = (S.drive_prompt > 0 && kind == CROSS_PROMPT) || (S.like != 0 && kind != S.like);
+            u32 flags = 0;
+            if (const u64 record = kind == HOLD || mine || (S.like == 0 && find_prompt(kind) == 0) ? 0 : row_record(kind); record != 0 && peek(record + FLAGS, &flags, 4)) {
+                floats = (flags & FLOATS) != 0;
+                S.like_floats = *floats;
+                peek(record + SPOT, at, 12);
+                break;
+            }
         }
+        if (!S.menu_moved)
+            status("seat place", !floats ? "none of the game's rows to go by" : fmt("%s, like the others, at %.0f %.0f %.0f", *floats ? "floating" : "in the corner", at[0], at[1], at[2]));
     }
-    if (!S.menu_moved)
-        status("seat place", !floats ? "none of the game's rows to go by" : fmt("%s, like the others, at %.0f %.0f %.0f", *floats ? "floating" : "in the corner", at[0], at[1], at[2]));
-    const bool wanted = floats.value_or(true);
-    std::vector<u32> ours;
+    const bool wanted = S.crims ? S.like_floats : floats.value_or(true);
+    std::vector<u32> ours = extra;
     if (S.drive_prompt > 0)
         ours.push_back(CROSS_PROMPT);
     for (const auto& [act, row] : S.made)
-        if (!row.drawn && row.kind != S.like)
+        if (!row.drawn && (S.crims || row.kind != S.like))
             ours.push_back(row.kind);
     for (u32 kind : ours) {
         u32 flags = 0;
@@ -4067,16 +4193,407 @@ static void answer()
 // 20 seconds, as the game gives them, and more when it is a long way.
 static int get_in_time(Handle partner, Handle vehicle) { return GET_IN_TIME + static_cast<int>(std::max(0.0, apart(partner, vehicle) - 10) * 1000); }
 
-static void send_in(Handle my_ped, Handle partner, Handle vehicle)
+// Car door unlock prompts & actions (game_scarlett_master.exe):
+// Slim jim (0xF556F2B6) is spawned by 0x43037A0 -> 0x4303BC0; key cloner (0x18476421) by 0x46B5570 -> 0x36F5EE0.
+// Both register in CPlayerActionManager [PLACES] (lock at +0x40188) and allocate from [ACTION_POOL].
+// Key cloner animation + prop: CTaskKeyCloner (0x46B5AC0 -> 0x384F830, 0x46B62E0 -> 0xD92EB0(req, 0xF, 0x16) + 0xD93A80, stop 0x46B5A40).
+// Full vehicle key unlock (matching 0x36F60C0): 0x1A57870(veh, 1) + comp 0x50572A0 bit 12 & 0x57F6890 bit 13 + 0x5883EB0.
+constexpr u32 SLIMJIM_DEF = 0xF556F2B6, KEYCLONER_DEF = 0x18476421, NO_ACTION = 0x1FFFF;
+constexpr u32 SLIMJIM_DICT = 0x2D99A53D, SLIMJIM_CLIP = 0x740AB653; // gameplay@vehicles@car@enter@standard@default@front_right@normal / breakin_slimjim_loop
+constexpr u64 SLIMJIM_PROP = 0x11860308621B2B93ULL; // model_hash64("prop_am_ped_door_shim_01a")
+constexpr u32 PH_R_HAND = 0x81D2D8BE; // joaat("PH_R_Hand")
+constexpr u64 ACTION_POOL = 0xA9B3F48;
+constexpr u64 VEHICLE_PTR = 0xD35050, PED_PTR_RVA = 0x526E340, PARAMS_INIT = 0x5071840, PARAMS_VEH = 0x46B5A90;
+constexpr u64 ACTION_FIND = 0xD22BB0, ACTION_ADD = 0x54BA4B0, ACTION_DEL = 0x12E5B40;
+constexpr u64 SLIMJIM_NEW = 0x4303BC0, SLIMJIM_MODE = 0x36E89E0;
+constexpr u64 DEF_FIND = 0x417E10, POOL_FULL = 0xD229D0, KEYCLONER_CTOR = 0x36F5EE0, POOL_ALLOC_HOOK = 0x4C030;
+constexpr u64 KEYCLONER_ABORT = 0x36F58F0, SLIMJIM_ABORT = 0x36F47E0;
+constexpr u64 TOOL_PREP = 0x384F830, ITEM_REQ_INIT = 0xD92EB0, ITEM_REQ_COPY = 0x53C60B0, ITEM_START = 0xD93A80, ITEM_STOP = 0x46B5A40;
+constexpr u64 VEH_UNLOCK_1 = 0x1A57870, VEH_KEY_COMP = 0x50572A0, VEH_KEY_SET = 0x5883EB0, VEH_KEY_CLEAR13 = 0x57F6890;
+constexpr struct { u64 at; const char* bytes; } CAR_LOCK_CODE[] = {
+    {VEHICLE_PTR, "564883ec20e8762270ff4885c0741e48"},
+    {PED_PTR_RVA, "564883ec20e8868f1cfb4885c0741e48"},
+    {PARAMS_INIT, "c5f857c04889c8c5f829018b491083e1"},
+    {PARAMS_VEH, "4883ec384885d27416c5f857c04c8d44"},
+    {ACTION_FIND, "415741565657534883ec304989ce4c89"},
+    {ACTION_ADD, "565755534883ec288b82880000004189"},
+    {ACTION_DEL, "41b101e9083d22ff"},
+    {SLIMJIM_NEW, "41565657534883ec284889cfb9b6f256"},
+    {SLIMJIM_MODE, "4883ec28488b05f5b23e07488b480848"},
+    {DEF_FIND, "560fb715a8c0590a4885d274524c8b05"},
+    {POOL_FULL, "488b057115c9094885c0740a8b480c3b"},
+    {KEYCLONER_CTOR, "56574883ec284d89c14989d0ba216447"},
+    {KEYCLONER_ABORT, "488d81800900004c8d41304889c1e9dd"},
+    {SLIMJIM_ABORT, "56574883ec284889d64889cfe81f0000"},
+    {POOL_ALLOC_HOOK, "415741565657534883ec204889d7482b"},
+    {TOOL_PREP, "56574883ec384885c90f84910000008b"},
+    {ITEM_REQ_INIT, "5657534883ec204489c689d74889cbe8"},
+    {ITEM_REQ_COPY, "56574883ec58c5f829742440448b4210"},
+    {ITEM_START, "5657534883ec30488b41204889cf48"},
+    {ITEM_STOP, "56574883ec284885c974358b3a4889d6"},
+    {VEH_UNLOCK_1, "564883ec2084d2750f31d24531c04883"},
+    {VEH_KEY_COMP, "89c82500003e003d00000400753a81e1"},
+    {VEH_KEY_SET, "f64112087501c388517debfa"},
+    {VEH_KEY_CLEAR13, "4883ec28e8070a86ff4885c0741c8b48"},
+};
+
+static bool car_lock_code_ok()
 {
-    const double speed = chased(my_ped) ? 3.0 : apart(partner, vehicle) > 30 ? 2.0 : apart(partner, vehicle) > 7.5 ? 1.5 : 1.0; // run, jog, walk
-    call("TASK::TASK_ENTER_VEHICLE", "h,h,i32,i32,f32,i32->", {partner, vehicle, get_in_time(partner, vehicle), FRONT, speed, GET_IN_FLAGS});
+    if (image_base() == 0)
+        return false;
+    for (const auto& code : CAR_LOCK_CODE)
+        if (!host::starts(S.image + code.at, code.bytes)) {
+            say(fmt("seat: car unlock unavailable, other code at %X", static_cast<u32>(code.at)));
+            return false;
+        }
+    return true;
+}
+
+static u64 action_at(u32 handle)
+{
+    if (handle == NO_ACTION || image_base() == 0)
+        return 0;
+    u64 pool = 0;
+    Buf<0x38> p;
+    if (!peek(S.image + ACTION_POOL, &pool, 8) || !peek(pool, p.d, 0x38) || p.q(0) == 0 || p.q(0x28) == 0)
+        return 0;
+    const u32 idx = handle & 0x1FFFFu;
+    u32 fl = 0;
+    if (!peek(p.q(0x28) + u64(idx) * 4, &fl, 4) || (handle ^ fl) > 0x1FFFFu || (fl & p.u(0x30)) != p.u(0x30))
+        return 0;
+    return p.q(0) + u64(idx) * p.u(8);
+}
+
+static u32 action_handle(u64 act)
+{
+    u64 pool = 0;
+    Buf<0x38> p;
+    if (act == 0 || image_base() == 0 || !peek(S.image + ACTION_POOL, &pool, 8) || !peek(pool, p.d, 0x38) || p.q(0) == 0 || p.u(8) == 0 || act < p.q(0))
+        return NO_ACTION;
+    const u64 idx = (act - p.q(0)) / p.u(8);
+    u32 fl = 0;
+    if (idx >= 0x1FFFE || !peek(p.q(0x28) + idx * 4, &fl, 4))
+        return NO_ACTION;
+    return (fl & 0xFFFE0000u) | static_cast<u32>(idx);
+}
+
+static u64 alloc_action()
+{
+#ifdef BETTER_CRIMS_TEST
+    return host::run(S.image + ACTION_POOL, 0, 0);
+#else
+    u64 pool = 0;
+    Buf<0x38> p;
+    if (!peek(S.image + ACTION_POOL, &pool, 8) || !peek(pool, p.d, 0x38) || p.q(0) == 0 || p.q(0x28) == 0)
+        return 0;
+    auto* head_ptr = reinterpret_cast<std::atomic<u64>*>(pool + 0x20);
+    auto* flags = reinterpret_cast<u32*>(p.q(0x28));
+    u64 head = head_ptr->load(std::memory_order_relaxed);
+    u32 idx = 0;
+    for (;;) {
+        idx = static_cast<u32>(head);
+        if (idx == 0x1FFFE)
+            return 0;
+        const u32 next = flags[idx] & 0x1FFFFu;
+        const u64 desired = (head & 0xFFFFFFFF00000000ULL) | next;
+        if (head_ptr->compare_exchange_weak(head, desired, std::memory_order_acq_rel, std::memory_order_relaxed))
+            break;
+    }
+    reinterpret_cast<std::atomic<u32>*>(pool + 0x10)->fetch_add(1, std::memory_order_relaxed);
+    flags[idx] |= p.u(0x30);
+    const u64 slot = p.q(0) + u64(idx) * p.u(8);
+    if (p.q(0x18) != 0)
+        host::run(S.image + POOL_ALLOC_HOOK, pool, slot);
+    return slot;
+#endif
+}
+
+static void drop_car_unlock(u32& handle, Handle my_ped)
+{
+    if (handle == NO_ACTION)
+        return;
+    u64 mgr = 0;
+    const u64 act = action_at(handle);
+    handle = NO_ACTION;
+    if (act == 0 || image_base() == 0)
+        return;
+    u64 vtbl = 0, abort_fn = 0;
+    if (peek(act, &vtbl, 8) && vtbl != 0 && peek(vtbl + 0x528, &abort_fn, 8)
+        && (abort_fn == S.image + KEYCLONER_ABORT || abort_fn == S.image + SLIMJIM_ABORT)) {
+        u64 ped = 0;
+        if (alive(my_ped)) {
+            alignas(16) Handle ph = my_ped;
+            ped = host::run(S.image + PED_PTR_RVA, reinterpret_cast<uintptr_t>(&ph));
+        }
+        host::run(abort_fn, act, ped);
+    }
+    if (peek(S.image + PLACES, &mgr, 8) && mgr != 0)
+        host::run(S.image + ACTION_DEL, mgr, act, 0);
+}
+
+static int start_keycloner_action(Handle partner, Handle vehicle)
+{
+    if (!car_lock_code_ok())
+        return -1;
+    alignas(16) Handle ph = partner, vh = vehicle;
+    const u64 ped = host::run(S.image + PED_PTR_RVA, reinterpret_cast<uintptr_t>(&ph));
+    const u64 veh = host::run(S.image + VEHICLE_PTR, reinterpret_cast<uintptr_t>(&vh));
+    if (ped == 0 || veh == 0)
+        return -1;
+    host::run(S.image + TOOL_PREP, ped);
+    alignas(16) u8 params[0x40]{};
+    host::run(S.image + PARAMS_INIT, reinterpret_cast<uintptr_t>(params));
+    host::run(S.image + PARAMS_VEH, reinterpret_cast<uintptr_t>(params), veh);
+    alignas(16) u8 req[0x120]{};
+    host::run(S.image + ITEM_REQ_INIT, reinterpret_cast<uintptr_t>(req), 0xF, 0x16);
+    req[0x48] = 0;
+    req[0x53] = 1;
+    u32 blend = 0x3E800000u; // 0.25f
+    std::memcpy(req + 0x6C, &blend, 4);
+    req[0x58] = 1;
+    u32 rflags = 0;
+    std::memcpy(&rflags, req + 0x78, 4);
+    rflags |= 0x4040u;
+    std::memcpy(req + 0x78, &rflags, 4);
+    std::memcpy(req + 0x90, params, 0x15);
+    host::run(S.image + ITEM_REQ_COPY, reinterpret_cast<uintptr_t>(req + 0xA8), reinterpret_cast<uintptr_t>(params + 0x18));
+    std::memcpy(req + 0xC0, params + 0x30, 8);
+    const u64 item = host::run(S.image + ITEM_START, ped, reinterpret_cast<uintptr_t>(req));
+    int item_id = -1;
+    if (item != 0)
+        peek(item + 0x2BC, &item_id, 4);
+    say(fmt("seat: key cloner action %s (item %d)", item_id != -1 ? "started" : "unavailable, using door animation", item_id));
+    return item_id;
+}
+
+static void play_slimjim_anim(Handle partner)
+{
+    Object<0x98> how;
+    how.put(0x0, SLIMJIM_DICT), how.put(0x4, SLIMJIM_CLIP), how.put(0xC, 1.0F), how.put(0x10, 1.0F),
+        how.put(0x18, 0.25F), how.put(0x1C, 0.25F), how.put(0x20, -1), how.put(0x30, u64(1)), how.put(0x38, 1), how.put(0x48, -1.0F);
+    call("TASK::PLAY_ENTITY_SCRIPTED_ANIM", "h,buf->", {partner, how});
+}
+
+static void stop_car_work(Handle partner, Seating& s)
+{
+    if (s.car_prop_req != 0) {
+        call("VISE::_CREATE_RELEASE", "u32->b", {s.car_prop_req});
+        s.car_prop_req = 0;
+    }
+    if (s.car_prop.valid()) {
+        Buf<16> hbuf;
+        std::memcpy(hbuf.d, static_cast<const void*>(&s.car_prop), 16);
+        call("OBJECT::DELETE_OBJECT", "buf->", {hbuf});
+        s.car_prop = Handle{};
+    }
+    if (s.car_item != -1 && alive(partner) && car_lock_code_ok()) {
+        alignas(16) Handle ph = partner;
+        const u64 ped = host::run(S.image + PED_PTR_RVA, reinterpret_cast<uintptr_t>(&ph));
+        int id = s.car_item;
+        if (ped != 0)
+            host::run(S.image + ITEM_STOP, ped, reinterpret_cast<uintptr_t>(&id));
+    }
+    s.car_item = -1;
+    if (s.car_anim && alive(partner))
+        call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+    s.car_anim = false;
+    if (s.car_blocked && alive(partner))
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {partner, false});
+    s.car_blocked = false;
+}
+
+static void unlock_car_full(Handle vehicle)
+{
+    call("VEHICLE::SET_VEHICLE_DOORS_LOCKED", "h,i32->", {vehicle, 1});
+    call("VEHICLE::_SET_VEHICLE_NEEDS_KEYS", "h,b->", {vehicle, false});
+    if (!car_lock_code_ok())
+        return;
+    alignas(16) Handle vh = vehicle;
+    const u64 veh = host::run(S.image + VEHICLE_PTR, reinterpret_cast<uintptr_t>(&vh));
+    if (veh == 0)
+        return;
+    host::run(S.image + VEH_UNLOCK_1, veh, 1);
+    u32 vid = 0;
+    if (!peek(veh + 0x9C, &vid, 4))
+        return;
+    const u64 comp = host::run(S.image + VEH_KEY_COMP, vid);
+    if (comp != 0) {
+        host::run(S.image + VEH_KEY_SET, comp, 1);
+        u32 flags = 0;
+        if (peek(comp + 0x10, &flags, 4) && (flags & 0x1000u) != 0) {
+            flags &= ~0x1000u;
+            host::write(comp + 0x10, &flags, 4);
+            u64 a = 0, b = 0, cb = 0;
+            if (peek(comp + 0x18, &a, 8) && peek(comp + 0x28, &b, 8) && (a | b) != 0 && peek(comp + 0x30, &cb, 8) && cb != 0)
+                host::run(cb, comp + 0x18, 0xC);
+        }
+        host::run(S.image + VEH_KEY_CLEAR13, vid);
+    }
+}
+
+static u32 start_car_unlock(Handle vehicle, bool key_cloner)
+{
+    if (!car_lock_code_ok())
+        return NO_ACTION;
+    u64 mgr = 0;
+    if (!peek(S.image + PLACES, &mgr, 8) || mgr == 0)
+        return NO_ACTION;
+    alignas(16) Handle vh = vehicle;
+    const u64 veh = host::run(S.image + VEHICLE_PTR, reinterpret_cast<uintptr_t>(&vh));
+    if (veh == 0) {
+        say("seat: car unlock failed, vehicle pointer not found");
+        return NO_ACTION;
+    }
+    alignas(16) u8 params[0x40]{};
+    host::run(S.image + PARAMS_INIT, reinterpret_cast<uintptr_t>(params));
+    host::run(S.image + PARAMS_VEH, reinterpret_cast<uintptr_t>(params), veh);
+    const u32 def_hash = key_cloner ? KEYCLONER_DEF : SLIMJIM_DEF;
+    const u32 mode = key_cloner ? 0u : ((host::run(S.image + SLIMJIM_MODE) & 0xFF) ? 2u : 1u);
+    host::run(S.image + ENTER_LOCK, mgr + 0x40188);
+    u8 f1 = 0, f2 = 0;
+    u64 act = host::run5(S.image + ACTION_FIND, mgr, def_hash, reinterpret_cast<uintptr_t>(params), reinterpret_cast<uintptr_t>(&f1), reinterpret_cast<uintptr_t>(&f2));
+    if (f2 == 1) {
+        if (key_cloner) {
+            const u64 def = host::run(S.image + DEF_FIND, KEYCLONER_DEF);
+            if (def != 0 && (host::run(S.image + POOL_FULL) & 0xFF) == 0) {
+                const u64 slot = alloc_action();
+                act = slot != 0 ? host::run(S.image + KEYCLONER_CTOR, slot, def, reinterpret_cast<uintptr_t>(params)) : 0;
+            } else {
+                act = 0;
+            }
+        } else {
+            act = host::run(S.image + SLIMJIM_NEW, reinterpret_cast<uintptr_t>(params), mode);
+        }
+    }
+    if (act != 0)
+        host::run(S.image + ACTION_ADD, mgr, act, f1, f2);
+    host::run(S.image + LEAVE_LOCK, mgr + 0x40188);
+    const u32 h = action_handle(act);
+    say(fmt("seat: %s prompt (%08X) %s (handle %08X)", key_cloner ? "key cloner" : "slim jim", def_hash, h != NO_ACTION ? "started" : "failed", h));
+    return h;
+}
+
+static bool car_locked(Handle vehicle)
+{
+    if (call("VEHICLE::_VEHICLE_IS_KEY_LOCKED", "h->b", {vehicle}).yes())
+        return true;
+    const int lock = call("VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS", "h->i32", {vehicle}).i();
+    return lock == 2 || lock == 3 || lock == 7 || lock == 8 || lock == 10;
+}
+
+static std::array<float, 4> entity_spot(Handle entity)
+{
+    std::array<float, 4> out{};
+    const Ret p = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", {entity, true});
+    if (p.ok)
+        std::memcpy(out.data(), p.r, 16);
+    return out;
+}
+
+static std::array<float, 4> pside_door(Handle partner, Handle vehicle)
+{
+    std::array<float, 4> out{};
+    const Ret ep = call("VEHICLE::_GET_ENTRY_POINT_POSITION", "h,h,i32->v3", {partner, vehicle, FRONT});
+    if (ep.ok) {
+        std::memcpy(out.data(), ep.r, 16);
+        if (out[0] != 0.0F || out[1] != 0.0F)
+            return out;
+    }
+    out = entity_spot(vehicle);
+    const double h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", {vehicle}).f();
+    // Right (passenger) side = (cos(h), sin(h)), forward = (-sin(h), cos(h)).
+    out[0] += static_cast<float>(std::cos(h) * 1.35 - std::sin(h) * 0.25);
+    out[1] += static_cast<float>(std::sin(h) * 1.35 + std::cos(h) * 0.25);
+    return out;
+}
+
+static double pside_heading(Handle vehicle)
+{
+    const double h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", {vehicle}).f();
+    return std::fmod(h + 1.57079632679 + 6.28318530718, 6.28318530718); // face directly into passenger (right) door
+}
+
+static Handle as_vec(const std::array<float, 4>& p)
+{
+    Handle h{};
+    std::memcpy(static_cast<void*>(&h), p.data(), 12);
+    return h;
+}
+
+static void clear_partner_phone(Handle partner)
+{
+    if (call("MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE", "h->b", {partner}).yes())
+        call("MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED", "h,b,b->", {partner, true, true});
+    call("TASK::CLEAR_PED_SECONDARY_TASK", "h->", {partner});
+    if (car_lock_code_ok()) {
+        alignas(16) Handle ph = partner;
+        if (const u64 ped = host::run(S.image + PED_PTR_RVA, reinterpret_cast<uintptr_t>(&ph)); ped != 0)
+            host::run(S.image + TOOL_PREP, ped);
+    }
+}
+
+static void attach_slimjim_prop(Handle partner, Seating& s)
+{
+    if (!s.car_prop.valid() && s.car_prop_req == 0) {
+        if (call("STREAMING::HAS_MODEL_LOADED", "u64->b", {SLIMJIM_PROP}).yes()) {
+            s.car_prop_req = call("VISE::_CREATE_OBJECT_TRACKED", "u64,v3,b->u32", {SLIMJIM_PROP, as_vec(entity_spot(partner)), false}).u();
+            if (s.car_prop_req == 0)
+                say("seat: slim jim prop spawn request returned 0");
+        }
+    }
+    if (s.car_prop_req != 0) {
+        const Ret r = call("VISE::_CREATE_RESULT", "u32->i32,h", {s.car_prop_req});
+        if (r.ok && r.i() == 2) {
+            const Handle obj{r.r[1], r.r[2]};
+            call("VISE::_CREATE_RELEASE", "u32->b", {s.car_prop_req});
+            s.car_prop_req = 0;
+            call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", {SLIMJIM_PROP});
+            if (obj.valid()) {
+                s.car_prop = obj;
+                int bone = call("ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", {partner, PH_R_HAND}).i(-1);
+                if (bone < 0)
+                    bone = call("PED::GET_PED_BONE_INDEX", "h,i32->i32", {partner, 28422}).i(-1);
+                if (bone < 0)
+                    bone = call("PED::GET_PED_BONE_INDEX", "h,i32->i32", {partner, 57005}).i(-1);
+                constexpr std::array<float, 4> SLIMJIM_ROT = {1.5707963f, 0.0f, 0.0f, 0.0f}; // +90 deg X (rad) so blade sits vertically in PH_R_Hand
+                call("ENTITY::ATTACH_ENTITY_TO_ENTITY", "h,h,i32,v3,v3,b,b,b,b,i32->", {s.car_prop, partner, bone, Handle{}, as_vec(SLIMJIM_ROT), false, false, false, false, 2});
+                say(fmt("seat: slim jim prop attached (bone %d)", bone));
+            }
+        } else if (r.ok && (r.i() == 0 || r.i() == 3)) {
+            say(fmt("seat: slim jim prop spawn failed (state %d)", r.i()));
+            call("VISE::_CREATE_RELEASE", "u32->b", {s.car_prop_req});
+            s.car_prop_req = 0;
+        }
+    }
+}
+
+static double seat_speed(Handle my_ped, Handle partner, Handle vehicle)
+{
+    return chased(my_ped) || apart(partner, vehicle) > 6.0 ? 3.0 : 2.0; // sprint if > 6 m or chased, else jog
+}
+
+static void walk_to_pside(Handle my_ped, Handle partner, Handle vehicle)
+{
+    const double speed = seat_speed(my_ped, partner, vehicle);
+    const std::array<float, 4> to = pside_door(partner, vehicle);
+    call("TASK::TASK_GO_TO_COORD_ANY_MEANS", "h,v3,f32,h,b,u32,f32->", {partner, as_vec(to), speed, Handle{}, false, 1065091u, -1.0});
+}
+
+static void send_in(Handle my_ped, Handle partner, Handle vehicle, int flags = GET_IN_FLAGS)
+{
+    const double speed = seat_speed(my_ped, partner, vehicle);
+    call("TASK::TASK_ENTER_VEHICLE", "h,h,i32,i32,f32,i32->", {partner, vehicle, get_in_time(partner, vehicle), FRONT, speed, flags});
 }
 
 static void end_robbing(const std::string& why, bool stop = true);
 static void end_securing(const std::string& why, bool stop = true);
 static void order_seat(Handle my_ped, Handle partner)
 {
+    if (S.seating && S.seating->unlocking) {
+        end_seating("you cancelled the unlock", 0);
+        show("Unlock cancelled");
+        return;
+    }
     if (in_vehicle(partner) && seat_of(partner) != WHEEL) { // whoever sent them there
         talk(my_ped, partner, OUT, OUT_CHASED);
         const bool apart = host::get("seat_apart") || !follows(my_ped, partner);
@@ -4094,16 +4611,27 @@ static void order_seat(Handle my_ped, Handle partner)
     }
     const bool shuffle = sits_in(partner, vehicle), following = follows(my_ped, partner);
     const bool was_apart = S.mend_at != NEVER || (S.seating && S.seating->apart); // by an order before this one
-    say(fmt("seat: ordered, %s, %s, your partner is %.1f m from the vehicle", shuffle ? "from the wheel" : "on foot", following ? "follows you" : "doesn't follow you", apart(partner, vehicle)));
+    if (S.seating)
+        end_seating("new seat order");
+    const bool locked = !shuffle && car_locked(vehicle);
+    say(fmt("seat: ordered, %s, %s, your partner is %.1f m from the vehicle%s", shuffle ? "from the wheel" : "on foot", following ? "follows you" : "doesn't follow you", apart(partner, vehicle), locked ? ", car is locked" : ""));
     if (following)
         leave_group(my_ped, partner);
     S.mend_at = NEVER;
-    if (shuffle)
+    if (shuffle) {
         call("TASK::TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT", "h,h,i32->", {partner, vehicle, FRONT});
-    else
+    } else if (locked) {
+        say(fmt("seat: locked car %08X (lock %d, has keys %s, key locked %s), walking to passenger door",
+            call("ENTITY::GET_ENTITY_MODEL", "h->u32", {vehicle}).u(), call("VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS", "h->i32", {vehicle}).i(),
+            tf(call("VEHICLE::_SUPPORTS_VEHICLE_KEYS", "h->b", {vehicle}).yes()), tf(call("VEHICLE::_VEHICLE_IS_KEY_LOCKED", "h->b", {vehicle}).yes())));
+        walk_to_pside(my_ped, partner, vehicle);
+    } else {
         send_in(my_ped, partner, vehicle);
+    }
     talk(my_ped, partner, COME, COME_CHASED);
     S.seating = Seating{vehicle, shuffle, S.clock, S.clock + get_in_time(partner, vehicle) / 1000.0, S.clock + ASK_AGAIN, following || was_apart};
+    if (locked)
+        S.seating->unlocking = true, S.seating->car_since = S.clock;
 }
 
 // Sees to it that they get there, and that they wait there until you get in.
@@ -4116,6 +4644,109 @@ static void follow_seating(Handle my_ped, Handle partner)
         return end_seating("the vehicle is wrecked");
     if (in_vehicle(my_ped))
         return end_seating("you got in");
+    if (s.unlocking) {
+        if (s.other != NEVER)
+            return end_seating("you ordered something else", 2);
+        if (s.enter_at != NEVER) {
+            if (S.clock < s.enter_at)
+                return;
+            s.unlocking = false, s.enter_at = NEVER, s.by = S.clock + get_in_time(partner, s.vehicle) / 1000.0, s.next = S.clock + ASK_AGAIN;
+            // Flag 1 (resume if interrupted) without bit 64 (warp if blocked) so partner opens the door instead of teleporting in.
+            send_in(my_ped, partner, s.vehicle, 1);
+            return;
+        }
+        if (!car_locked(s.vehicle)) {
+            drop_car_unlock(s.car_action, my_ped);
+            stop_car_work(partner, s);
+            say("seat: car is unlocked, getting in");
+            s.enter_at = S.clock + 0.35;
+            return;
+        }
+        call("STREAMING::REQUEST_ANIM_DICT", "u32->", {SLIMJIM_DICT});
+        call("STREAMING::REQUEST_MODEL", "u64->", {SLIMJIM_PROP});
+        if (!s.car_ordered) {
+            const std::array<float, 4> here = entity_spot(partner), door = pside_door(partner, s.vehicle);
+            const double dist = std::hypot(double(here[0]) - door[0], double(here[1]) - door[1]);
+            if (dist > 1.15) {
+                if (S.clock >= s.by) {
+                    show("Your partner couldn't reach the passenger door");
+                    return end_seating("couldn't reach passenger door");
+                }
+                if (S.clock >= s.next) {
+                    s.next = S.clock + ASK_AGAIN;
+                    walk_to_pside(my_ped, partner, s.vehicle);
+                }
+                return;
+            }
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {partner, true, false});
+            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {partner, true});
+            s.car_blocked = true;
+            call("TASK::TASK_ACHIEVE_HEADING", "h,f32,i32->", {partner, pside_heading(s.vehicle), 750});
+            const bool key_cloner = call("VEHICLE::_SUPPORTS_VEHICLE_KEYS", "h->b", {s.vehicle}).yes();
+            s.car_ordered = true, s.car_ordered_at = S.clock, s.car_key_cloner = key_cloner;
+            s.car_action = start_car_unlock(s.vehicle, key_cloner);
+            if (s.car_action == NO_ACTION) {
+                show("Car is locked");
+                return end_seating("car unlock prompt failed", 1);
+            }
+            if (key_cloner)
+                s.car_item = start_keycloner_action(partner, s.vehicle);
+            else {
+                clear_partner_phone(partner);
+                attach_slimjim_prop(partner, s);
+            }
+            return;
+        }
+        if (!s.car_key_cloner) {
+            if (call("MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE", "h->b", {partner}).yes()) {
+                call("MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED", "h,b,b->", {partner, true, true});
+                call("TASK::CLEAR_PED_SECONDARY_TASK", "h->", {partner});
+            }
+            attach_slimjim_prop(partner, s);
+        }
+        // Keep partner oriented into the passenger door playing the unlock animation (never sideways or wandering off).
+        if (s.car_item == -1 && !s.car_anim && S.clock - s.car_ordered_at >= 0.55) {
+            if (call("STREAMING::HAS_ANIM_DICT_LOADED", "u32->b", {SLIMJIM_DICT}).yes()) {
+                call("ENTITY::SET_ENTITY_HEADING", "h,f32->", {partner, pside_heading(s.vehicle)});
+                play_slimjim_anim(partner);
+                s.car_anim = true;
+                say("seat: slim jim animation started");
+            } else if (S.clock >= s.next) {
+                s.next = S.clock + 1.0;
+                call("TASK::TASK_STAND_STILL", "h,i32->", {partner, -1});
+            }
+        }
+        const u64 act = action_at(s.car_action);
+        if (act == 0) {
+            s.car_action = NO_ACTION;
+            say("seat: car unlock prompt ended without unlocking, car stays locked");
+            return end_seating("car still locked", 1);
+        }
+        u8 done = 0;
+        u32 state = 0, verdict = 0;
+        peek(act + 0xB00, &done, 1);
+        peek(act + 0x9D8, &state, 4);
+        peek(act + 0x70, &verdict, 4);
+        if (verdict != s.car_verdict || state != s.car_state) {
+            s.car_verdict = verdict, s.car_state = state;
+            say(fmt("seat: car unlock prompt state %u, verdict %u, done %u", state, verdict, static_cast<unsigned>(done)));
+        }
+        if (done != 0) {
+            const bool cancelled = (state & ~1u) == 4; // 0x36F4A70: 4 or 5 = cancelled/failed
+            drop_car_unlock(s.car_action, my_ped);
+            stop_car_work(partner, s);
+            if (cancelled) {
+                say(fmt("seat: car unlock left (state %u), car stays locked", state));
+                return end_seating("unlock left", 1);
+            }
+            unlock_car_full(s.vehicle);
+            say(fmt("seat: car unlock finished (state %u), unlocked (lock %d, key locked %s), getting in", state,
+                call("VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS", "h->i32", {s.vehicle}).i(), tf(call("VEHICLE::_VEHICLE_IS_KEY_LOCKED", "h->b", {s.vehicle}).yes())));
+            s.enter_at = S.clock + 0.35;
+            return;
+        }
+        return;
+    }
     const bool in = sits_in(partner, s.vehicle);
     const int seat = in ? seat_of(partner) : -3;
     if (s.sat != NEVER) {
@@ -4228,7 +4859,7 @@ static void sync_menu()
     // On a controller it is open for as long as you hold the button: the effect may end before that, or fade after it.
     if (right)
         S.right_at = S.clock;
-    S.menu_open = right ? was || effect : S.on_keys == 1 && S.clock - S.right_at > 1 && effect;
+    S.menu_open = right ? was || effect : S.clock - S.right_at > 1 && effect;
     if (right && !S.menu_open && S.clock - S.right_from > 1)
         status("seat menu", "D-pad right held for a second, but the menu's screen effect is not there");
     if (S.menu_open && !was) {
@@ -4257,6 +4888,7 @@ static void sync_seat()
         const bool off = host::mission() || in_cutscene() || swapping() || !who(player_is());
         const Handle my_ped = player_ped(), partner = partner_now();
         const bool waiting = in_vehicle(partner) && seat_of(partner) != WHEEL;
+        const bool unlocking = S.seating && S.seating->unlocking;
         std::string why;
         if (off)
             why = "not in missions and cutscenes";
@@ -4266,10 +4898,10 @@ static void sync_seat()
             why = "you are in a vehicle, the game has an order for that";
         else if (l2)
             why = "its button was already down";
-        else if (!waiting && !exists(seat_vehicle(my_ped, partner)))
+        else if (!waiting && !unlocking && !exists(seat_vehicle(my_ped, partner)))
             why = "the vehicle you used last is gone, and there is none near you";
         if (why.empty())
-            S.rows[SEAT] = waiting ? "GET OUT" : in_vehicle(partner) ? "MOVE OVER" : "PASSENGER SEAT";
+            S.rows[SEAT] = unlocking ? "CANCEL UNLOCK" : waiting ? "GET OUT" : in_vehicle(partner) ? "MOVE OVER" : "PASSENGER SEAT";
         status("seat", why.empty() ? "offered" : "not offered: " + why);
     } else if (S.menu_open && S.made.count(SEAT)) {
         const Handle my_ped = player_ped(), partner = partner_now();
@@ -4307,6 +4939,39 @@ static void sync_seat()
         say("seat: another button in the menu");
     }
     S.other_down = other;
+    // Cancel an in-progress car unlock immediately if the player presses Triangle, starts entering the locked car, or walks away.
+    // Also clear any queued enter-vehicle task on that car for 0.5 s so the main character never gets stuck in an enter-car loop.
+    if (S.unlock_clear_until != NEVER) {
+        const Handle my_ped = player_ped();
+        if (S.clock > S.unlock_clear_until || !alive(my_ped) || !exists(S.unlock_clear_veh)) {
+            S.unlock_clear_until = NEVER, S.unlock_clear_veh = Handle{};
+        } else if (call("AITRANSPORT::IS_PED_ENTERING_TRANSPORT", "h,h,b->b", {my_ped, S.unlock_clear_veh, false}).yes()) {
+            call("TASK::CLEAR_PED_TASKS", "h,b,b->", {my_ped, true, false});
+            S.unlock_clear_until = NEVER, S.unlock_clear_veh = Handle{};
+        }
+    }
+    if (S.seating && S.seating->unlocking && S.seating->enter_at == NEVER) {
+        const Handle my_ped = player_ped();
+        const bool tri = !S.menu_open && (host::pad_down("TRIANGLE") || game_sees("TRIANGLE") != nullptr);
+        const bool tri_pressed = tri && !S.tri_unlock_down && S.clock - S.seating->from > 0.35;
+        S.tri_unlock_down = tri;
+        const bool entering = alive(my_ped) && exists(S.seating->vehicle)
+            && call("AITRANSPORT::IS_PED_ENTERING_TRANSPORT", "h,h,b->b", {my_ped, S.seating->vehicle, false}).yes();
+        const bool too_far = S.seating->car_ordered && alive(my_ped) && exists(S.seating->vehicle)
+            && apart(my_ped, S.seating->vehicle) > 15.0;
+        if (tri_pressed || entering || too_far) {
+            const Handle veh = S.seating->vehicle;
+            const bool near_veh = alive(my_ped) && exists(veh) && apart(my_ped, veh) < 6.0;
+            end_seating(entering ? "you tried to enter the car" : tri_pressed ? "you pressed Triangle" : "you walked away", 0);
+            if ((entering || (tri_pressed && near_veh)) && alive(my_ped)) {
+                call("TASK::CLEAR_PED_TASKS", "h,b,b->", {my_ped, true, false});
+                S.unlock_clear_until = S.clock + 0.5, S.unlock_clear_veh = veh;
+            }
+            show("Unlock cancelled");
+        }
+    } else {
+        S.tri_unlock_down = false;
+    }
     if (S.seating && S.clock >= S.next_seating) {
         S.next_seating = S.clock + 0.25;
         if (host::mission() || swapping())
@@ -5772,6 +6437,10 @@ static void look_at_car(Handle my_ped)
     }
     if (!text.empty())
         S.facts.push_back(text);
+    if (S.seating && S.seating->unlocking)
+        S.facts.push_back(fmt("Seat: locked car, %s (%s, state %u, verdict %u)",
+            S.seating->car_ordered ? "waiting for unlock prompt" : "walking to passenger door",
+            S.seating->car_key_cloner ? "key cloner" : "slim jim", S.seating->car_state, S.seating->car_verdict));
 }
 static void look_at_robbing()
 {
@@ -6323,6 +6992,8 @@ static void mod_tick(double dt)
     timed("rob", sync_rob);
     timed("mend", mend_partner);
     timed("secure", sync_secure);
+    timed("glow", sync_glow);
+    timed("shots", watch_shots);
     timed("scout", sync_scouting);
     timed("crims", sync_crims);
     timed("manners", sync_manners);

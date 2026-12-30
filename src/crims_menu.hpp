@@ -136,7 +136,7 @@ static void sync_crims()
         sweep_rows();
     place_menu();
     if (S.menu_opened)
-        take_ours(), S.crims = S.crims_done = false, S.theirs.clear(), S.like = 0, S.next_theirs = 0, S.crims_number = 0;
+        take_ours(), S.crims = S.crims_done = false, S.theirs.clear(), S.like = 0, S.like_floats = true, S.next_theirs = 0, S.crims_number = 0;
     if (!S.menu_open) {
         if (!S.made.empty() || S.crims || S.like != 0)
             take_ours(), S.crims = S.crims_done = false, S.like = 0;
@@ -146,6 +146,7 @@ static void sync_crims()
             for (const auto& [kind, prompt] : menu_prompts())
                 if (prompt != S.drive_prompt)
                     S.theirs.push_back(prompt), S.like = S.like ? S.like : kind;
+            place_prompt({R2_ROW});
             make_row(CRIMS, R2_ROW, "CRIMS...", my_ped);
             status("crims", fmt("%d rows of the game's, and Crims", static_cast<int>(S.theirs.size())));
         } else if (S.made.count(CRIMS)) {
@@ -170,9 +171,14 @@ static void sync_crims()
                 look_after("Crims", row, my_ped, "CRIMS...", CRIMS);
             }
         } else if (S.crims && S.made.empty()) {
-            if (S.clock - S.crims_from >= PAGE_AFTER)
+            if (S.clock - S.crims_from >= PAGE_AFTER) {
+                std::vector<u32> kinds;
+                for (const auto& [act, words] : S.rows)
+                    kinds.push_back(row_for(S.pads[act]));
+                place_prompt(kinds);
                 for (const auto& [act, words] : S.rows)
                     make_row(act, row_for(S.pads[act]), words, my_ped);
+            }
             if (S.rows.empty())
                 S.crims_done = true;
         } else if (S.crims) {

@@ -39,6 +39,7 @@ constexpr u32 kEngineReasons[] = {0xC26B1ED5, 0xEA6EA8E6}; // not a script: unti
 // Focusing on your partner (LT) offers Meet Up, from a script that goes by its own memory of you being apart.
 constexpr u32 kLibrary = 0x0A9B3E18;     // everything you can be offered; the rows there are now at +0xBF0
 constexpr u32 kBlockRow = 0x036D6610;    // (library, kind): on the list of kinds that are not offered
+constexpr u32 kTriggerRow = 0x036C2F30;  // (row): fires OnTriggered delegates (+0x864/+0x868) so the game runs Meet Up
 constexpr u32 kBlocked = 0x1B04;         // that list: how many, then the kinds, 16 at most
 constexpr u32 kMenuRow = 0xC11A5A52;     // Meet Up / Split Up in the partner menu, that one is right
 struct Check { u32 rva; u8 bytes[16]; };
@@ -49,6 +50,7 @@ constexpr Check kChecks[] = {
     {kLists, {0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x8B,0x15,0xAB,0xEC,0x77,0x05,0x8B,0x82,0x48}},
     {kStrike, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x48}},
     {kBlockRow, {0x56,0x57,0x48,0x83,0xEC,0x28,0x89,0xD6,0x48,0x89,0xCF,0xE8,0x30,0x00,0x00,0x00}},
+    {kTriggerRow, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xEC,0xA8}},
     {kLock, {0x41,0x57,0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x28,0x8B,0x69,0x1C,0x48}},
     {kUnlock, {0x48,0x8B,0x01,0xFF,0x49,0x10,0x75,0x2A,0x49,0xB8,0x00,0x00,0x00,0x00,0xFF,0xFF}},
 };
@@ -133,6 +135,15 @@ NATIVE(nBuddy, "PED::_BUDDY_ADD_PED"); NATIVE(nEvents, "PED::_SET_BLOCK_EVENTS_F
 NATIVE(nMood, "PED::_PUSH_MOOD_ON_PED"); NATIVE(nDecide, "EVENT::SET_DECISION_MAKER");
 NATIVE(nSetActive, "PLAYER::_SET_IS_SWITCH_PARTNER_ACTIVE"); NATIVE(nMyCar, "PED::GET_VEHICLE_PED_IS_USING");
 NATIVE(nSeat, "VEHICLE::IS_VEHICLE_SEAT_FREE"); NATIVE(nSit, "PED::SET_PED_INTO_VEHICLE");
+NATIVE(nPerschar, "PERSCHAR::_GET_PERSCHAR_INDEX_FROM_PED_INDEX");
+NATIVE(nPerscharPos, "PERSCHAR::_SET_PERSCHAR_POSITION");
+NATIVE(nPerscharUpdate, "PERSCHAR::_UPDATE_PERSCHAR_FROM_PED");
+NATIVE(nPerscharFreeze, "PERSCHAR::_PERSCHAR_FREEZE_SCHEDULE");
+NATIVE(nPerscharUnfreeze, "PERSCHAR::_PERSCHAR_UNFREEZE_SCHEDULE");
+NATIVE(nPerscharClaim, "PERSCHAR::_TRY_TO_CLAIM_PERSCHAR_OWNERSHIP");
+NATIVE(nPerscharRelease, "PERSCHAR::_RELEASE_PERSCHAR_OWNERSHIP");
+NATIVE(nThreadReset, "SCRIPT::SCRIPT_THREAD_ITERATOR_RESET");
+NATIVE(nThreadNext, "SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID");
 
 bool yes(Native& n, Args a = {}) { return call(n, a) && (a.c.returns[0] & 0xFF) != 0; }
 Handle handle(Native& n, Args a = {}) { return call(n, a) ? Handle{a.c.returns[0], a.c.returns[1]} : Handle{}; }
@@ -204,11 +215,14 @@ struct State {
     Step step = kIdle;
     int slot = -1, tries = 0, puts = 0, joins = 0, good = -1;
     u32 who = 0;
-    bool with = false, seen = false, done = false;
+    bool with = false, seen = false, done = false, met = false;
     double t = 0, all = 0; // in this step, since the load
-    double stable = 0, told = 1, joined = 99, above = 0;
+    double stable = 0, told = 1, joined = 99, above = 0, pc_sync = 0, met_try = 0;
     Vec to{}, base{};
 } S;
+bool g_pc_frozen = false;
+Handle g_pc_owned{};
+int g_pc_owner_thread = 0;
 double g_coming = 0; // seconds your partner still counts as on the way
 double g_split_since = 0;
 long g_saves_done = 0, g_loads_done = 0;
@@ -268,15 +282,50 @@ void loaded(int slot, const char* how)
 constexpr int kPlaces = 16;
 Vec place(int i, const Vec& me, float heading, bool seen)
 {
-    static constexpr float dark[8] = {-90, 90, -135, 135, 180, -45, 45, 0}, lit[8] = {180, -150, 150, -120, 120, -90, 90, 0};
+    static constexpr float dark[8] = {0, -45, 45, -90, 90, -135, 135, 180}, lit[8] = {180, -150, 150, -120, 120, -90, 90, 0};
     const float turn = seen ? lit[i % 8] : dark[i % 8];
     const float a = heading + turn * kPi / 180, d = i < 8 ? 1.5f : 1.0f;
     return {me.x - std::sin(a) * d, me.y + std::cos(a) * d, me.z, 0};
+}
+void sync_perschar(const Handle& partner, const Vec& pos)
+{
+    const Handle pc = handle(nPerschar, Args().h(partner));
+    if (!(pc.a | pc.b)) return;
+    if (!g_pc_frozen) {
+        act(nPerscharFreeze, Args().h(pc));
+        g_pc_frozen = true;
+    }
+    if (!(g_pc_owned.a | g_pc_owned.b)) {
+        act(nThreadReset, Args());
+        Args a;
+        const int tid = call(nThreadNext, a) ? int(a.c.returns[0]) : 0;
+        // Priority 15 sets arg0.f_160 = 1 (in-place short switch) and cancels remote switch scenes while staying preemptible by missions/Meet Up.
+        if (tid && yes(nPerscharClaim, Args().h(pc).i(u64(tid)).i(15))) {
+            g_pc_owned = pc;
+            g_pc_owner_thread = tid;
+            INFO("claimed perschar ownership (thread %d, prio 15)", tid);
+        }
+    }
+    act(nPerscharPos, Args().h(pc).v(pos));
+}
+void unfreeze_perschar(const Handle& partner)
+{
+    if (g_pc_owned.a | g_pc_owned.b) {
+        act(nPerscharRelease, Args().h(g_pc_owned).i(u64(g_pc_owner_thread)).i(15).i(0).i(255));
+        g_pc_owned = {};
+        g_pc_owner_thread = 0;
+    }
+    if (!g_pc_frozen) return;
+    g_pc_frozen = false;
+    if (!exists(partner)) return;
+    const Handle pc = handle(nPerschar, Args().h(partner));
+    if (pc.a | pc.b) act(nPerscharUnfreeze, Args().h(pc));
 }
 void put(const Handle& partner, const Vec& to, float heading)
 {
     act(nMove, Args().h(partner).v(to).i(0).i(1).i(1).f(-1));
     act(nTurn, Args().h(partner).f(heading));
+    sync_perschar(partner, to);
 }
 // Takes your partner off those lists. The engine's own names only when they stay on for long.
 int g_strikes = 0;
@@ -339,6 +388,39 @@ void words_of(const u8* prompt, char (&out)[96])
         if (!out[i]) return;
         out[i + 1] = 0;
     }
+}
+bool trigger_meet_up()
+{
+    u8* library = at<u8*>(g_base + kLibrary);
+    struct { u32 room, count; u8* const* rows; } list;
+    if (!library || !peek(library + 0xBF0, &list, sizeof list)) return false;
+    u8* rows[128];
+    const u32 count = list.rows && list.count <= 128 ? list.count : 0;
+    if (!count || !peek(list.rows, rows, count * 8)) return false;
+    u8* best = nullptr;
+    u32 best_kind = 0;
+    char best_words[96]{};
+    for (u32 i = 0; i < count; ++i) {
+        if (!rows[i] || at<u32>(rows[i] + 0x864) == 0) continue;
+        const u8* prompt = at<u8*>(rows[i] + 0x1F0);
+        char words[96];
+        if (!prompt) continue;
+        words_of(prompt, words);
+        const u32 kind = at<u32>(rows[i] + 0x24);
+        const bool is_focus = has(words, "BLIP_STYLE_PARTNER_TOGETHER");
+        const bool is_menu = kind == kMenuRow && !has(words, "Split") && (has(words, "Meet") || has(words, "Head Out"));
+        if (!is_focus && !is_menu) continue;
+        if (!best || (best_kind == kMenuRow && kind != kMenuRow)) {
+            best = rows[i];
+            best_kind = kind;
+            memcpy(best_words, words, sizeof best_words);
+        }
+    }
+    if (!best) return false;
+    // Called on the main tick thread WITHOUT kNativeLock (the script delegate calls natives internally).
+    reinterpret_cast<void (*)(u8*)>(g_base + kTriggerRow)(best);
+    INFO("triggered Meet Up row %08X (\"%s\") so the game registers your partner", best_kind, best_words);
+    return true;
 }
 void no_meet_up()
 {
@@ -477,21 +559,22 @@ void tick(void*, double dt)
 
     if (g_resume && there && who) {
         g_resume = false;
-        if (with && active && !mission && g_on) S = State{}, S.with = S.done = true, S.who = who, S.told = 1e9, S.step = kHold; // they stay visible
+        if (with && active && !mission && g_on) S = State{}, S.with = S.done = S.met = true, S.who = who, S.told = 1e9, S.step = kHold; // they stay visible
     }
 
-    if (S.step != kHold || !active) meet_up_again();
+    if (S.step != kHold || !active) { meet_up_again(); if (S.step == kIdle) unfreeze_perschar(partner); }
 
     // Back together
     if (S.step == kIdle) return;
     S.all += dt;
-    if (!g_on) { INFO("switched off"); S = State{}; return; }
-    if (S.all > 120 && !S.done) { WARN("not together after two minutes, left as it is (put %d, joined %d)", S.puts, S.joins); S = State{}; return; }
+    if (!g_on) { INFO("switched off"); unfreeze_perschar(partner); S = State{}; return; }
+    if (S.all > 120 && !S.done) { WARN("not together after two minutes, left as it is (put %d, joined %d)", S.puts, S.joins); unfreeze_perschar(partner); S = State{}; return; }
     if (!here || !there || swap) return;
-    if (mission) { INFO("a mission decides who is with you"); S = State{}; return; }
-    if (S.done && who && who != S.who) { S = State{}; return; } // you changed character
+    if (mission) { INFO("a mission decides who is with you"); unfreeze_perschar(partner); S = State{}; return; }
+    if (S.done && who && who != S.who) { unfreeze_perschar(partner); S = State{}; return; } // you changed character
     if (S.who && who && who != S.who) {
         INFO("you play %s now, that save had %s: left as it is", name_of(who), name_of(S.who));
+        unfreeze_perschar(partner);
         S = State{};
         return;
     }
@@ -514,6 +597,7 @@ void tick(void*, double dt)
         wake(partner);
         if (my_car) {
             act(nSit, Args().h(partner).h(car).i(0));
+            sync_perschar(partner, mine);
             join(me, partner);
             go(kHold);
             return;
@@ -549,13 +633,28 @@ void tick(void*, double dt)
         // As long as you are together nobody keeps your partner hidden, also when the game's script does it again.
         if (!S.done) strike(partner, S.t > 4 ? kEveryone : kScripts);
         else if (active && !cutscene) strike(partner, kApartOnly);
-        if (active && with) no_meet_up();
+        if (active && with) {
+            if (!S.met && S.seen && !cutscene && dist < 5.5f && S.t >= S.met_try) {
+                S.met_try = S.t + 0.5;
+                meet_up_again();
+                if (yes(nSight, Args().h(me).h(partner).i(1).i(0)) && trigger_meet_up()) {
+                    S.met = true;
+                    unfreeze_perschar(partner);
+                }
+            }
+            if (S.met) {
+                no_meet_up();
+            } else {
+                S.pc_sync += dt;
+                if (S.pc_sync >= 1.0) { S.pc_sync = 0; sync_perschar(partner, theirs); }
+            }
+        }
         if (S.t > S.told) {
             S.told = S.done ? 1e9 : S.t + 5;
             INFO("your partner now: visible %d, frozen %d, %.1f m", yes(nVisible, Args().h(partner)), yes(nFrozen, Args().h(partner)), dist);
         }
-        if (S.done) {
-            if (!active) { INFO("not together any more"); S = State{}; }
+        if (S.done || (S.met && !active && dist < 60)) {
+            if (!active) { INFO("not together any more"); unfreeze_perschar(partner); S = State{}; }
             return;
         }
         // On your head: the game can still move you while it comes in (seen in game: 1.8 m apart for 15 seconds). Off again, to a free place.
@@ -654,7 +753,8 @@ std::string start(const vise_host_api_v1* host, const std::string& folder)
         GetPrivateProfileStringA("learned", k, "", t, sizeof t, g_ini);
         g_meet[i] = u32(strtoul(t, nullptr, 16));
     }
-    S = State{}, g_first = true, g_resume = g_saving = false, g_coming = g_split_since = 0;
+    S = State{}, g_first = true, g_resume = g_saving = g_pc_frozen = false, g_coming = g_split_since = 0;
+    g_pc_owned = {}, g_pc_owner_thread = 0;
     g_now_with = -1;
     g_blocked = g_meet[0] != 0; // the mod can have been taken out while it was hidden
     g_saves_done = g_saves;

@@ -480,3 +480,19 @@ Game 1.0.2.1, VISE 0.9.9. Findings by version, oldest first: later entries corre
 - 1.12.26 in game: guards, doors, the security and the respawn work. The bar was blinking: it was only drawn on the ten steps a second of the order, not every frame.
 - From the order to shoot to the shot: 0.83, 0.89 and 0.93 s, aiming already. Told a second time: 1.46 and 1.55 s. The bar is timed for 0.85 s.
 - After a load the partner stood 1.8 m from the player for 15 s: on their head. Checked after a load now.
+
+## 1.12.28 to 1.12.50
+- The slim jim (0xF556F2B6) and the key cloner (0x18476421) at a car are player actions, not interactions with the car. 0x68CEFCEE and 0xF8C56C5B are the screwdriver at the boot.
+- TASK_ENTER_VEHICLE with flag 64 puts them in the seat at once. Flag 1 walks and opens the door.
+- Model hashes are the low 64 bits of MurmurHash3 x64 128 of the name in lower case. Headings and the angles for attaching are in radians.
+- _RESET_GAMEPLAY_CAM_HEADING_AND_PITCH turns the camera straight forward at once.
+
+## 1.12.51 to 1.12.56: money on the counter
+- The handle of a loose bundle is another one on the next frame. A bundle is known by its place.
+- _STUFF_ROBBERY_ITEM_FOR_PED mode 2: the bag is out 1.4 to 1.6 s later when they stay at the money. Left alone, it walks them behind the counter.
+
+## 1.12.57 to 1.12.60: guards
+- TASK_SHOOT_WITH_WEAPON takes a person at +0x04, or a place at +0x30 with +0x04 empty. Bones for a place: knees 55120 and 43312, feet 45454 and 33646, hands 34606 and 22798, elbows 53675 and 54187.
+- TASK_COMBAT_PED: the game picks the target.
+- The angle of the gameplay camera is in radians.
+- Read from code, not seen in the game yet: config flag 844 keeps a person out of the colour of focus mode. The lock-on reads it too.

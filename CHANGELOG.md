@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.12.60 (test version)
+
+Everything since 1.12.27. Tested in Darner with VISE 1.2.0. The last changes to the guards (1.12.60) haven't been seen working in the game yet.
+
+New:
+
+- Glow on the guard: the guards your partner takes out glow pink until they are down. In focus mode they should lose the game's blue, so the pink shows. Off until you turn it on.
+- Passenger seat: at a locked car your partner uses a key cloner or a slim jim, and you finish the prompt. The order in the menu becomes Cancel Unlock while they work.
+- The version is in the Debug section of the settings.
+
+Changed:
+
+- Guards: your partner takes about half of the guards in the room you are in. The others are yours. Guards with a gun in their hands come first.
+- Guards: the shot goes at a knee, foot, hand or elbow. If someone stands in the way, your partner waits, and leaves that guard alone after 4 seconds.
+- Banks: your partner waits in front of the counter until a teller is done, and puts each bundle in the bag once.
+
+Fixed:
+
+- The bar at a guard started almost full. It waits until your partner aims now.
+- The arrow to the guard only pointed the right way when you looked north.
+- The settings page in the pause menu works with frame generation on.
+- The partner menu could end up in the corner of the screen.
+- Crims was missing from the menu with a PlayStation controller when a second, idle controller was there.
+- Saved outfits: one that can't be loaded is skipped, they don't snap back, and two outfits no longer mix. The list in the trunk wheel no longer jumps back to the start.
+- Together after a load: switching characters stays in the same place, and Split Up works the first time.
+- The camera faces forward when you leave first person.
+
 ## 1.12.27 (test version)
 
 Seen working in game with 1.12.26: guards, unlocking doors, disabling the security, and your partner next to you after a load.

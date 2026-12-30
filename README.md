@@ -93,7 +93,7 @@ In a store with an alarm, a camera recorder or guards, open the [Crims page](#th
 - They switch off the alarm panel and take the tape out of the camera recorder, whichever is closest to them first.
 - They have no gun in their hands while they do it.
 - If a guard is near it, they shoot the guard in the leg and go on. The guard lives.
-- In a store without an alarm and a recorder, like most banks, the order is Take Out The Guards. Your partner shoots the nearest guard about a second and a half after a warning, then goes on to the next. A pink bar, like the one the game shows when someone notices you, points to that guard and fills up until the shot. Guards who give up are left alone.
+- In a store without an alarm and a recorder, like most banks, the order is Take Out The Guards. Your partner takes about half of the guards in the room you are in, and the others are yours. They shoot at an arm or a leg after a warning, then go on to the next, and wait when someone stands in the way. A pink bar, like the one the game shows when someone notices you, points to that guard and fills up until the shot. Guards who give up are left alone. With Glow on the guard turned on, the guards your partner chose glow pink.
 - At a locked door they use a snap gun, or a screwdriver at one that rolls up. You finish the prompt on your screen. They can't open bank vaults or doors that need explosives.
 - To open one door and nothing else, look at it and press Square (X on Xbox) on the Crims page.
 - Small words near the bottom of the screen tell you when the alarm is off and when the tape is out.
@@ -111,7 +111,7 @@ Open the [Crims page](#the-crims-page) and press Cross (A on Xbox). What it does
 | At the wheel | Move Over | Slide across to the passenger seat. You Drive sends them back. |
 | In any other seat | Get Out | Get out and follow you again |
 
-Both of you say something when you give the order. The order isn't there while you're in a vehicle yourself. [Watch the clip](docs/images/passenger-seat.webp).
+If the car is locked, they unlock it with a key cloner or a slim jim, and you finish the prompt on your screen. Both of you say something when you give the order. The order isn't there while you're in a vehicle yourself. [Watch the clip](docs/images/passenger-seat.webp).
 
 ## Guns
 
@@ -189,10 +189,10 @@ The Crims page can only go on L2, R2, L3 or R3, because the other buttons alread
 
 ## Install
 
-You need GTA VI, Xbox build 1.0.2.1, on PC and [VISE](https://github.com/letilav0/VISE), 0.9.9 or 1.0.0. I use 0.9.9 with VODKA and 1.0.0 with Darner.
+You need GTA VI, Xbox build 1.0.2.1, on PC and [VISE](https://github.com/letilav0/VISE), 0.9.9 or newer. The newest version of the mod is tested with VISE 1.2.0 in Darner.
 
 1. Close the game.
-2. Download `better_crims.asi` from the [releases page](https://github.com/OHHIM/Better-Crims/releases) and put it in the `plugins` folder. With VODKA that is the one of the launcher, with Darner the one next to `darner.exe`.
+2. Download `better_crims.asi` from the [releases page](https://github.com/OHHIM/Better-Crims/releases) and put it in the `plugins` folder. With VODKA that is the one of the launcher, with Darner the one next to `darner.exe`, with VCRR the one in `bin`. In Tequila the folder is called `mods`.
 3. Start the game, open the pause menu and choose Better Crims.
 4. Turn on what you want.
 
