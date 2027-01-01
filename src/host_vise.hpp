@@ -15,13 +15,17 @@
 #include <unordered_map>
 
 #include <vise.h>
+#include <vise/game_backdrop.hpp>
 #include <vise/game_ui.hpp>
+#include "picture_clock.hpp"
+#include "game_write.hpp"
 #include "../vise/input_pad.hpp"
 
 static const vise_host_api_v1* g_api;
 static vise_handle_t g_tick;
 static std::string g_folder; // where this plugin is, with a \ at the end
 static bool g_idle = false; // the old script is still there
+static std::atomic<bool> g_quiet{false}; // the switch "Debugging" is off: only warnings and errors
 
 static vise_str_view_t view_of(const std::string& s) { return {s.data(), s.size()}; }
 
@@ -62,11 +66,16 @@ static void close()
 } // namespace journal
 
 // Into both logs.
-static void log_line(const std::string& line, vise_log_level_t level = VISE_LOG_INFO)
+static void write_line(const std::string& line, vise_log_level_t level)
 {
     journal::line(line, level);
     if (g_api)
         g_api->log(g_api->ctx, level, view_of(line));
+}
+static void log_line(const std::string& line, vise_log_level_t level = VISE_LOG_INFO)
+{
+    if (level != VISE_LOG_INFO || !g_quiet)
+        write_line(line, level);
 }
 
 #include "sony_pad.hpp"
@@ -342,13 +351,10 @@ bool starts(u64 at, const char* bytes)
     return true;
 }
 u64 run(u64 at, u64 a, u64 b, u64 c, u64 d) { return reinterpret_cast<u64 (*)(u64, u64, u64, u64)>(at)(a, b, c, d); }
+u64 run_colour(u64 at, u64 a, u32 slot, const float* rgba, float much, float strength) { return reinterpret_cast<u64 (*)(u64, u32, const float*, float, float)>(at)(a, slot, rgba, much, strength); }
 u64 run5(u64 at, u64 a, u64 b, u64 c, u64 d, u64 e) { return reinterpret_cast<u64 (*)(u64, u64, u64, u64, u64)>(at)(a, b, c, d, e); }
-bool write(u64 at, const void* from, size_t size) // false when it can't be written
-{
-    SIZE_T done = 0;
-    return at >= 0x10000 && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(at), from, size, &done) && done == size;
-}
-void log(const std::string& line) { log_line(line); }
+bool write(u64 at, const void* from, size_t size) { return game_write(at, from, size); } // false when it can't be written
+void log(const std::string& line) { write_line(line, VISE_LOG_INFO); } // say() has left out what is only for testing
 
 double seconds()
 {
@@ -465,6 +471,8 @@ void set(const std::string& key, bool value)
         patch::g_tiles.want = value;
     if (key == "masks")
         patch::g_hats.want = value;
+    if (key == "debugging")
+        g_quiet = !value;
     put(key, value ? "true" : "false");
 }
 void remove(const std::string& key) { if (g_settings.erase(key)) save(); }
@@ -748,6 +756,76 @@ static void stop()
 } // namespace smash
 
 std::string swings_start() { return smash::start(); }
+
+// The game writes the times all shaders get once a frame, in 0xFF0120: the angle for swaying (+0x608, the one before at +0x60C), a second
+// clock (+0x610) and last, in 0xFFD1B0, the time itself (+0x3A0). Right after that they are written once more, a bit ahead. Which of them
+// the wave of the glow uses isn't known (read from code), so all of them go together.
+namespace picture {
+constexpr u64 WRITE_TIME = 0xFFD1B0, CONSTANTS = 0x8FCF7F8, MAPPED = 0x8FCF840, GAME_MS = 0xABBEF40, GAME_STEP = 0xABBEF4C, OTHER_MS = 0xAB5D010, TIME_SCALE = 0x6DF5B80;
+static std::atomic<bool> g_on{false};
+static std::atomic<float> g_ahead{0}, g_scale{1};
+static std::atomic<u32> g_frames{0};
+static vise_handle_t g_hook;
+static bool g_hooked;
+static u8* g_base;
+using Write = void (*)();
+static Write g_original;
+
+template <class T> static T at(u64 rva) { return *reinterpret_cast<const T*>(g_base + rva); }
+
+static void change()
+{
+    static u32 last = 0;
+    static double ahead = 0;
+    static float angle = 0;
+    const u32 now = at<u32>(GAME_MS);
+    const float scale = at<float>(TIME_SCALE);
+    ahead = clock_ahead(ahead, now != last ? at<float>(GAME_STEP) : 0, scale, g_on.load(std::memory_order_relaxed)); // the same: paused
+    last = now, g_ahead = static_cast<float>(ahead), g_scale = scale;
+    const float before = std::exchange(angle, static_cast<float>((now + ahead) * 0.0062831854820251465));
+    u8* const to = at<u8*>(CONSTANTS);
+    if (ahead <= 0 || !to || at<u8>(MAPPED) != 1)
+        return;
+    const auto put = [&](u32 where, double value) { *reinterpret_cast<float*>(to + where) = static_cast<float>(value); };
+    put(0x3A0, (now + ahead) * 0.0001), put(0x608, angle), put(0x60C, before), put(0x610, (at<u32>(OTHER_MS) + ahead) * 0.001);
+    g_frames++;
+}
+static void instead()
+{
+    g_original();
+    change();
+}
+
+static std::string start()
+{
+    if (g_hooked)
+        return "";
+    int32_t yes = 0;
+    static const u8 STARTS[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58, 0xC5, 0x78, 0x29, 0x44, 0x24, 0x40};
+    if (g_api->size < offsetof(vise_host_api_v1, unregister_hook) + sizeof(void*) || g_api->query_capability(g_api->ctx, view_of("hooks"), &yes) != VISE_OK || !yes)
+        return "this VISE is too old for it";
+    if (!(g_base = reinterpret_cast<u8*>(image_base())))
+        return "the game is not there yet";
+    vise_hook_desc_v1 hook{};
+    hook.size = sizeof hook, hook.target_rva = WRITE_TIME, hook.detour = reinterpret_cast<void*>(instead), hook.original = reinterpret_cast<void**>(&g_original);
+    hook.expected = STARTS, hook.expected_len = sizeof STARTS;
+    const vise_status_t status = g_api->register_hook(g_api->ctx, &hook, &g_hook);
+    g_hooked = status == VISE_OK;
+    return g_hooked ? "" : status == VISE_ERR_ALREADY_REGISTERED ? "another plugin already changes it" : "VISE did not take the hook (" + std::to_string(static_cast<int>(status)) + ")";
+}
+
+static void stop()
+{
+    g_on = false;
+    if (g_hooked)
+        g_api->unregister_hook(g_api->ctx, g_hook);
+    g_hooked = false;
+}
+} // namespace picture
+
+std::string picture_clock_start() { return picture::start(); }
+void picture_clock(bool on) { picture::g_on = on; }
+PictureClock picture_clock_seen() { return {picture::g_scale, picture::g_ahead, picture::g_frames}; }
 void swings_for(u64 ped, u32 action) { smash::g_wanted = action, smash::g_ped = ped; }
 Swings swings() { return {smash::g_asked, smash::g_found, smash::g_given, smash::g_last}; }
 
@@ -964,6 +1042,8 @@ static void add_menu()
     menu_go(0);
     log_line("[BC] menu: ready");
 }
+
+bool menu_is_open() { return g_menu && full_menu() && g_menu->is_menu_open() != 0; }
 
 void menu_poll()
 {
@@ -1411,63 +1491,30 @@ static void shutdown()
 }
 } // namespace popup
 
-// Loads the game's own Settings palms texture (2048x1024 BC7, preset 0 from ttdb_ui.ttpf) that VISE already untiled in memory,
-// and decodes it once via software D3D11 WARP (never touching the game's GPU or DX12 swapchain).
+// Loads the game's own Settings palms (2048x1024 BC7) from its file ttdb_ui.ttpf, with VISE's own reader for it, and decodes them once
+// via software D3D11 WARP (never touching the game's GPU or DX12 swapchain). Not from VISE's memory any more: with frame generation VISE
+// leaves out the part the way there went through (seen in game, 1.12.107).
 static void load_game_palms()
 {
     static bool tried = false;
     if (tried)
         return;
     tried = true;
-    const HMODULE core = GetModuleHandleA("vise_core.dll");
-    const auto* fn = core ? reinterpret_cast<const uint8_t*>(GetProcAddress(core, "vise_core_set_input_capture")) : nullptr;
-    if (!fn)
-        return;
-    uint8_t code[0x50]{};
-    if (!patch::get(fn, code, sizeof code))
-        return;
-    uint64_t overlay = 0;
-    for (size_t i = 0; i + 7 <= sizeof code; i++) {
-        if (code[i] == 0x48 && code[i + 1] == 0x8B && code[i + 2] == 0x0D) {
-            int32_t disp = 0;
-            std::memcpy(&disp, code + i + 3, 4);
-            const uint8_t* const global_ptr = fn + i + 7 + disp;
-            if (patch::get(global_ptr, &overlay, 8) && overlay >= 0x10000)
-                break;
-            overlay = 0;
-        }
+    const auto from = std::chrono::steady_clock::now();
+    vise::core::GameBackdropTexture palms;
+    std::string why;
+    try {
+        const std::filesystem::path file = vise::core::find_ui_texture_pool(std::filesystem::path(g_folder).parent_path().parent_path());
+        if (file.empty())
+            why = "ttdb_ui.ttpf not found";
+        else if (vise::core::load_game_backdrop_from_pool(file, vise::core::kGameBackdropSettingsPalms, palms, why) && (palms.width != 2048 || palms.height != 1024))
+            why = "another size";
+    } catch (const std::exception& e) {
+        why = e.what();
     }
-    if (!overlay)
-        return;
-    uint64_t vec_begin = 0, vec_end = 0;
-    if (!patch::get(reinterpret_cast<const uint8_t*>(overlay + 0x910), &vec_begin, 8)
-        || !patch::get(reinterpret_cast<const uint8_t*>(overlay + 0x918), &vec_end, 8))
-        return;
-    constexpr size_t STRIDE = 0x178, BC7_BYTES = 2048 * 1024;
-    if (vec_begin < 0x10000 || vec_end <= vec_begin || (vec_end - vec_begin) % STRIDE != 0 || (vec_end - vec_begin) / STRIDE > 64)
-        return;
-    std::vector<uint8_t> bc7;
-    const size_t count = static_cast<size_t>((vec_end - vec_begin) / STRIDE);
-    for (size_t i = 0; i < count; i++) {
-        uint8_t entry[STRIDE]{};
-        if (!patch::get(reinterpret_cast<const uint8_t*>(vec_begin + i * STRIDE), entry, STRIDE))
-            continue;
-        uint32_t w = 0, h = 0, preset = 0;
-        uint64_t b0 = 0, b1 = 0;
-        std::memcpy(&w, entry + 0x04, 4);
-        std::memcpy(&h, entry + 0x08, 4);
-        std::memcpy(&b0, entry + 0x10, 8);
-        std::memcpy(&b1, entry + 0x18, 8);
-        std::memcpy(&preset, entry + 0x170, 4);
-        if (entry[0x16D] == 1 && entry[0x16E] == 1 && preset == 0 && w == 2048 && h == 1024 && b0 >= 0x10000 && b1 > b0 && (b1 - b0) == BC7_BYTES) {
-            bc7.resize(BC7_BYTES);
-            if (!patch::get(reinterpret_cast<const uint8_t*>(b0), bc7.data(), BC7_BYTES))
-                bc7.clear();
-            break;
-        }
-    }
-    if (bc7.size() != BC7_BYTES)
-        return;
+    if (!why.empty())
+        return log_line("[BC] pause page: no palms of the game, drawn ones instead: " + why, VISE_LOG_WARN);
+    const std::vector<uint8_t>& bc7 = palms.linear_blocks;
 
     const HMODULE d3d11_dll = LoadLibraryA("d3d11.dll");
     const HMODULE comp_dll = LoadLibraryA("d3dcompiler_47.dll");
@@ -1543,7 +1590,7 @@ static void load_game_palms()
                 std::memcpy(page::g_palms.data() + static_cast<size_t>(y) * 2048u, static_cast<const uint8_t*>(map.pData) + static_cast<size_t>(y) * map.RowPitch, 2048u * 4u);
             ctx->Unmap(stg, 0);
             page::g_palms_w = 2048, page::g_palms_h = 1024;
-            log_line("[BC] pause page: loaded game's settings palms (2048x1024)");
+            log_line("[BC] pause page: loaded game's settings palms (2048x1024) in " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count()) + " ms");
         }
     }
     if (ps) ps->Release();
@@ -1938,6 +1985,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     }
     if (!host::load(host::settings_file()) && host::load(g_folder + "..\\scripts\\.data\\BetterCrims.json"))
         host::save(); // the settings of the script
+    g_quiet = !host::get("debugging");
     patch::g_tiles.want = host::get("bottom_first");
     patch::g_hats.want = host::get("masks");
     if (GetModuleHandleA("better_crims_tiles.asi"))
@@ -1962,7 +2010,9 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     host::lens::stop();
     host::g_sony.stop();
     host::smash::stop();
+    host::picture::stop();
     pause::stop();
+    vise::luau::shutdown_pad_backend(); // since VISE 1.2.5 it has threads of its own: without this a hot reload can crash
     font::stop();
     patch::g_stop = true;
     if (patch::g_worker.joinable())

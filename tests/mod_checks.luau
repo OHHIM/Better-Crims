@@ -10,7 +10,7 @@ local P -- both characters' guns: a, b = long guns, p = pistol; hand = what they
 local W
 local function fresh(t)
   log, subs, sent = {}, 0, {}
-  if t == "first run" then store = {} elseif t ~= "keep settings" then store = { trunk = true, guns = true, clothes = true } end; if t ~= "keep settings" then store.order_runs = "no" end
+  if t == "first run" then store = {} elseif t ~= "keep settings" then store = { trunk = true, guns = true, clothes = true } end; if t ~= "keep settings" then store.order_runs = "no" end; if t ~= "keep settings" then store.debugging = true end -- the checks read the log
   W = { me = J, wear = { [J] = 0xE251A9C6, [L] = 0xFD375F91 }, chase = true, aware = false, mission = false, cut = false, swap = false,
         dist = 3, car = 2, dead = false, known = {}, incar = {}, owned = { 31, 32, 33, 34, 35 }, partner = true, broken = nil, cmd = nil, extra = 0, flag = {}, bags = {}, pad = "dualsense", keys = {}, buttons = {}, mine = { 21 }, lastcar = true, item = 0, open = 0, page = 4, focus = 10, tab = 1, objects = true, tri = false, nokit = t == "no kit" }
   DRAWN = {}
@@ -97,7 +97,7 @@ local N = {
   ["MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED"] = { "h,b,b->", function() W.partner_phone = false; W.phone_cleared = true end },
   ["TASK::CLEAR_PED_SECONDARY_TASK"] = { "h->", function() W.secondary_cleared = true end },
   ["ENTITY::IS_ENTITY_DEAD"] = { "h->b", function() return W.dead end },
-  ["ENTITY::GET_ENTITY_COORDS"] = { "h,b->v3", function(h) return if h == PA then W.dist + (if W.walk and W.task_till and NOW_TICK() < W.task_from + 90 then W.walk * (1 - (NOW_TICK() - W.task_from) / 90) else 0) elseif h == CAR then W.car elseif h == VAN then 1 else 0, 0, 0 end },
+  ["ENTITY::GET_ENTITY_COORDS"] = { "h,b->v3", function(h) return if h == PA then W.dist + (if W.walk and W.task_till and NOW_TICK() < W.task_from + 90 then W.walk * (1 - (NOW_TICK() - W.task_from) / 90) else 0) elseif h == CAR then W.car elseif h == VAN then W.van or 1 else 0, 0, 0 end },
   ["PED::IS_PED_IN_ANY_VEHICLE"] = { "h,b,b,b->b", function(h) return W.incar[h] == true end },
   ["WEAPON::_GET_CURRENT_PED_WEAPON_GUID"] = { "h,buf->b", function(h, b) return put(b, P[h].hand) end },
   ["WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"] = { "h,buf,i32,b->b", function(h, b, s) return put(b, at(h, s)) end },
@@ -255,6 +255,7 @@ vise = {
       assert(select("#", ...) == want, "wrong argument count for " .. n)
       if W.broken == n then error("boom") end
       if W.slow == n then NOW += 0.01 end
+      if HANDLES then return HANDLES(e[2], ...) end
       return e[2](...) end },
   memory = { read = function(a, size)
     if type(a) == "number" then local mine = PROMPT_MEMORY and PROMPT_MEMORY(a, size); if mine then return mine end; return read_number(a, size) end
@@ -300,6 +301,12 @@ for _, theirs in { 0, 31, 32, 33 } do
   check(hands_off() and (P[PA].hand or 0) == theirs, "you draw, switch and put away, they hold " .. theirs .. ": the game decides, the mod does nothing")
 end
 start(); P[ME].hand = 21; run(3); P[PA].hand = 32; run(15); check(hands_off() and P[PA].hand == 32, "the game makes them draw the other gun: left alone")
+do -- the full release: a new player has everything off, and no text calls a finished thing a test
+  start("first run"); store.debugging = nil; start("keep settings"); run(3) -- the checks turn Debugging on themselves
+  check(PAGE_ON == "fov_launcher ", "a new player: every switch on the page is off, only the launcher's field of view is used: " .. tostring(PAGE_ON))
+  check(#PAGE_TEXTS > 2000 and not string.find(PAGE_TEXTS, "still being tested", 1, true), "no text on the page says that something is still being tested")
+  check(#MENU > 2000 and not string.find(MENU, "still being tested", 1, true), "nor does one in VISE's menu")
+end
 start(); P[ME].hand = 22; run(3); check(hands_off() and not string.find(MENU, "Match my long gun", 1, true), "the old switch is gone, also for someone who had it on")
 
 -- clothes: Lucia wears FD375F91 (501); her saved outfits in menu order: 501, 504, 503, 502. Jason (you) starts in 503.
@@ -693,6 +700,7 @@ shut(); store.trunk = false; start("keep settings"); store.trunk = false; start(
 -- faults
 start(); run(12); check(has("slowest scripts: other 25.0 ms (average 1.00), quick 3.0 ms"), "the log names the slowest scripts")
 start(); run(5); check(not has("slow:"), "no word about speed while all is quick"); W.slow = "PLAYER::GET_PLAYERS_LAST_VEHICLE"; body(J); run(3); you(777); run(10); local s = 0; for _, l in log do if string.find(l, "slow: clothes", 1, true) then s += 1 end end; check(s == 1, "a slow part is named in the log, once in a while")
+start(); store.debugging = false; start("keep settings"); W.broken = "WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"; run(5); check(has(" loaded") and has("trunk turned off:") and #log == 2, "Debugging off: only the version and what stopped working is in the log: " .. table.concat(log, " / "))
 start(); W.broken = "WEAPON::GET_PED_WEAPON_GUID_AT_ATTACH_POINT"; run(5); local f = 0; for _, l in log do if string.find(l, "trunk turned off:", 1, true) then f += 1 end end
 check(f == 1, "a failing gun call turns the trunk part off once"); W.known = { [501] = true }; body(J); body(L); run(3); you(777); run(8); check(wears(L) == 504, "and leaves clothes working")
 
@@ -703,7 +711,8 @@ N["PLAYER::IS_PLAYER_FREE_AIMING"] = { "i32->b", function() return W.aim == true
 N["CAMERA::_IS_IN_FULL_FIRST_PERSON_MODE"] = { "->b", function() return W.fp == true or (W.up == true and W.glass == true) end }
 N["CAMERA::_SET_VIEW_MODE_FIRST_PERSON"] = { "b->", function(v) table.insert(sent, if v then "first" else "third"); W.fp = v end }
 N["CAMERA::_RESET_GAMEPLAY_CAM_HEADING_AND_PITCH"] = { "->", function() W.cam_resets = (W.cam_resets or 0) + 1 end }
-N["PAD::DISABLE_CONTROL_ACTION"] = { "i32,u32,b->", function(g, h, x) assert(g == 0 and (h == RAISE or h == "INPUT_ATTACK" or h == "INPUT_AIM" or h == "INPUT_INTERACT_LOCKON" or h == "INPUT_MELEE_ATTACK" or h == "INPUT_MELEE_ATTACK_LIGHT" or h == "INPUT_MELEE_ATTACK_HEAVY") and x == true, "only the sights, the trigger and aiming are blocked"); if h == "INPUT_AIM" then W.noaiming = NOW_TICK() elseif h == "INPUT_INTERACT_LOCKON" or string.find(h, "MELEE") then return elseif h == RAISE then W.block = true else W.safe = (W.safe or 0) + 1 end end }
+N["PLAYER::DISABLE_PLAYER_FIRING"] = { "u64,b->", function(who, on) assert(tonumber(who) == 0 and on == true); QUIET = NOW_TICK() end } -- for this frame
+N["PAD::DISABLE_CONTROL_ACTION"] = { "i32,u32,b->", function(g, h, x) assert(g == 0 and (h == RAISE or h == "INPUT_ATTACK" or h == "INPUT_AIM" or h == "INPUT_INTERACT_LOCKON" or h == "INPUT_MELEE_ATTACK" or h == "INPUT_MELEE_ATTACK_LIGHT" or h == "INPUT_MELEE_ATTACK_HEAVY") and (x == true or string.find(h, "MELEE")), "only the sights, the trigger and aiming are blocked"); if h == "INPUT_AIM" then W.noaiming = NOW_TICK() elseif h == "INPUT_INTERACT_LOCKON" or string.find(h, "MELEE") then return elseif h == RAISE then W.block = true else W.safe = (W.safe or 0) + 1 end end }
 -- a wall is a plane at y = W.wall (you look along +y from the middle of the world)
 N["ENTITY::_IS_ENTITY_FROZEN"] = { "h->b", function() return false end }
 N["PED::GET_PED_GRAPPLE_STATE"] = { "h->i32", function(h) assert(h == PA); return if W.grabs then 2 else 0 end }
@@ -721,7 +730,7 @@ function ON_SCREEN(x, y, z) -- of the camera the tests have, 90 degrees across
 end
 N["GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD"] = { "v3,buf,buf->b", function(p, a, b) if W.fp then local x, y, far = ON_SCREEN(string.unpack("<fff", p)); if far <= 0 then return false end; buffer.writef32(a, 0, x); buffer.writef32(b, 0, y); return true end; buffer.writef32(a, 0, 0.5); buffer.writef32(b, 0, 0.25); return true end }
 N["CAMERA::GET_FINAL_RENDERED_CAM_COORD"] = { "->v3", function() return W.lean or 0.1, W.head or 0.2, 1.6 end }
-N["CAMERA::GET_FINAL_RENDERED_CAM_ROT"] = { "i32->v3", function(o) assert(o == 2); return W.pitch or 0, 0, W.yaw or 0 end }
+N["CAMERA::GET_FINAL_RENDERED_CAM_ROT"] = { "i32->v3", function(o) assert(o == 2); local u = W.radians and math.rad(1) or 1; return (W.pitch or 0) * u, 0, (W.yaw or 0) * u end } -- the game gives radians (0x3CE1A50); only the check of the gun at a wall still has degrees, as wall_ahead() has the same mistake: both in a build of their own
 N["PAD::SET_CONTROL_VALUE_NEXT_FRAME"] = { "i32,u32,f32->b", function(g, h, v) assert(g == 0 and h == RAISE and v == 1); W.sim = true; W.pulses = (W.pulses or 0) + 1; return true end }
 N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"] = { "v3,v3,i32,h,i32->i32", function(a, b, flags, ped, options)
     if ped == PA then local z, x1, x2 = string.unpack("<f", a, 9), string.unpack("<f", a), string.unpack("<f", b); PROBE = W.bench ~= nil and z < 0.2 and (x1 - W.bench) * (x2 - W.bench) < 0 and W.bench or nil; if W.high and z >= 0.2 and W.high > 0 and SEEN_NEXT() then W.high -= 1; PROBE = W.bench end; return 88 end
@@ -805,6 +814,9 @@ N["PLAYER::_REGISTER_STANDALONE_INTERACTION"] = { "i32,v3,h,v3,b,b,i32,b->i32", 
   assert(W.prompt == nil, "one prompt at a time"); W.tries = (W.tries or 0) + 1; W.prompt = { id = 512, flags = 0, kind = slot, button = W.odd or 51 }; return 512 end }
 -- the game's table of prompts, and ours in it
 ROWS = {}
+-- the record of a kind goes (the game does that with its own rows when they go): the next one made for it is empty, 0 0 0
+function FORGET(kind) for n, x in ROWS do if x.kind == kind then x.kind = 0xF0000000 + n; if SPOTS then SPOTS[0x663000040 + (n - 1) * 0x100] = nil end end end end
+function POINT_OF(kind) for n, x in ROWS do if x.kind == kind then local v = SPOTS and SPOTS[0x663000040 + (n - 1) * 0x100]; if v then return string.unpack("<fff", v) end end end; return 0, 0, 0 end
 function row(kind) kind %= 0x100000000; for _, x in ROWS do if x.kind == kind then return x end end; local x = { kind = kind, flags = 0 }; table.insert(ROWS, x); return x end
 PROMPT_MEMORY = function(a, size) local b = buffer.create(size)
   if a == 0x7FFFF4F80000 + 0x98F84A0 then ptr(b, 0, "0x0000000600000000"); return b
@@ -863,6 +875,10 @@ N["VEHICLE::IS_VEHICLE_DRIVEABLE"] = { "h,b,b->b", function() return not W.wreck
 N["VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS"] = { "h->i32", function() return W.places or 1 end }
 N["VEHICLE::IS_VEHICLE_SEAT_FREE"] = { "h,i32->b", function(v, s) assert(s == 0 or s == -1); return by_seat(v, s) == nil end }
 N["VEHICLE::GET_DRIVER_OF_VEHICLE"] = { "h->h", function(v) return by_seat(v, -1) or id(0) end }
+-- cars are 2 m wide and 4 m long, side on to you; W.long[v] = another half width; W.fast[v] = how fast it goes
+N["MISC::GET_MODEL_DIMENSIONS"] = { "u64,buf,buf->", function(m, a, b) local half = W.long and W.long[tonumber(m)] or 1; for i, v in { half, 2, 1 } do buffer.writef32(a, i * 4 - 4, -v); buffer.writef32(b, i * 4 - 4, v) end end }
+N["ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS"] = { "h,v3->v3", function(v, at) assert(v == CAR or v == VAN); return string.unpack("<f", at) - (if v == CAR then W.car else W.van or 1), 0, 0 end }
+N["ENTITY::GET_ENTITY_SPEED"] = { "h->f32", function(v) assert(v == CAR or v == VAN); return W.fast and W.fast[v] or 0 end }
 N["PED::IS_PED_IN_VEHICLE"] = { "h,h,b,b,b->b", function(h, v) return SEATED(h) ~= nil and SEATED(h)[1] == v end }
 N["PED::GET_SEAT_PED_IS_USING"] = { "h->i32", function(h) return if SEATED(h) then SEATED(h)[2] else -3 end }
 N["PED::GET_VEHICLE_PED_IS_USING"] = { "h,b->h", function(h) return if SEATED(h) then SEATED(h)[1] else id(0) end }
@@ -883,7 +899,7 @@ function CHOSEN(i) local x = PRM[i // 256]; return x ~= nil and x.gen == i % 256
 function ON_MENU(text) for _, x in PRM do if x.text == text and x.flags == 2 and x.label then return x end end; return nil end
 function OURS() local n = 0; for _, x in PRM do if not x.game then n += 1 end end; return n end
 function THEIRS() local n = 0; for _, x in PRM do if x.game then n += 1 end end; return n end
-N["PLAYER::_REGISTER_STANDALONE_INTERACTION"] = { "i32,v3,h,v3,b,b,i32,b->i32", function(slot, ...) slot %= 0x100000000; local a = { ... }; assert(a[#a] == false and a[#a - 1] == 0 and a[#a - 2] == false and a[#a - 3] == true and a[2] == ME); return add_row(slot) end }
+N["PLAYER::_REGISTER_STANDALONE_INTERACTION"] = { "i32,v3,h,v3,b,b,i32,b->i32", function(slot, ...) slot %= 0x100000000; local a = { ... }; assert(a[#a] == false and a[#a - 1] == 0 and a[#a - 2] == false and a[#a - 3] == true and a[2] == ME); if MADE_AT then table.insert(MADE_AT, { slot, POINT_OF(slot) }) end; return add_row(slot) end }
 N["PLAYER::_SET_PLAYER_ACTION_PROMPT_PROCESS_HASH"] = { "i32,u32->", function(i, h) assert(prompt_of(i) and h == (if W.me == J then 107361153 else 519333021)) end }
 N["PLAYER::_ADD_INTERACTION_OPTION_FLAG"] = { "i32,u32->", function(i, f) assert(f == 1690063712 or f == 1615610909); prompt_of(i).flags += 1 end }
 N["VISE::_SET_INTERACTION_PROMPT_TEXT"] = { "i32,buf->", function(i, b) prompt_of(i).text = string.match(buffer.tostring(b), "^[^%z]*") end }
@@ -927,10 +943,77 @@ seat(); W.buttons.DPAD_RIGHT = true; go(60); check(SEAT_ROW() == nil and has("sc
 seat(); W.buttons.CROSS = true; go(5); menu(true); check(SEAT_ROW() == nil and OURS() == 0, "its button was down before: not offered"); W.buttons.CROSS = nil
 for what, o in { mission = { mission = true }, cutscene = { cut = true }, ["no partner"] = { partner = false }, ["partner dead"] = { dead = true }, ["seat taken"] = { sits = { [id(9)] = { CAR, 0 } } }, ["a stranger drives"] = { sits = { [id(9)] = { CAR, -1 } } }, wreck = { wreck = true }, ["one seat"] = { places = 0 } } do seat(o); menu(true); l2(); check(#sent == 0, "nobody is sent: " .. what) end
 seat(); W.incar[ME] = true; menu(true); check(SEAT_ROW() == nil, "you in a vehicle: the game's own order is there")
-seat({ used = {}, lastcar = false, around = {} }); menu(true); l2(); check(SEAT_ROW() == nil and #sent == 0 and has("is gone"), "no vehicle used and none near: no L2"); seat({ used = {}, lastcar = false, around = { VAN, CAR }, marked = { CAR } }); menu(true); l2(); check(sent[1] == "car2", "the last one is gone: the nearest of yours"); seat({ used = {}, lastcar = false, around = { VAN, CAR }, marked = {} }); menu(true); l2(); check(sent[1] == "van2", "none of yours near: the one you stand by"); seat({ used = {}, lastcar = false, around = { CAR }, marked = {}, car = 20 }); menu(true); l2(); check(#sent == 0, "but not one far off"); seat({ car = 100 }); menu(true); l2(); check(sent[1] == "car3", "your last car far away: they sprint"); go(30); check(not has("walked away"), "and the way there is not too far"); seat({ car = 20 }); menu(true); l2(); check(sent[1] == "car3", "your last car a little away: they sprint"); seat({ chase = true }); menu(true); l2(); check(sent[1] == "car3", "chased: they sprint")
+seat({ used = {}, lastcar = false, around = {} }); menu(true); l2(); check(SEAT_ROW() == nil and #sent == 0 and has("is gone"), "no vehicle used and none near: no L2"); seat({ used = {}, lastcar = false, around = { VAN, CAR }, marked = { CAR }, van = 4, car = 5 }); menu(true); l2(); check(sent[1] == "car2", "the last one is gone and you stand at none: the nearest of yours: " .. tostring(sent[1])); seat({ used = {}, lastcar = false, around = { VAN, CAR }, marked = {} }); menu(true); l2(); check(sent[1] == "van2", "none of yours near: the one you stand by"); seat({ used = {}, lastcar = false, around = { CAR }, marked = {}, car = 20 }); menu(true); l2(); check(#sent == 0, "but not one far off"); seat({ car = 100 }); menu(true); l2(); check(sent[1] == "car3", "your last car far away: they sprint"); go(30); check(not has("walked away"), "and the way there is not too far"); seat({ car = 20 }); menu(true); l2(); check(sent[1] == "car3", "your last car a little away: they sprint"); seat({ chase = true }); menu(true); l2(); check(sent[1] == "car3", "chased: they sprint")
 seat({ stuck = true }); menu(true); l2(); menu(false); go(30 * 21); check(#sent >= 9 and #sent <= 11 and subs == 1 and has("not done"), "they don't go: asked again every two seconds, then given up"); local n = #sent; go(200); check(#sent == n, "for good")
 seat({ stuck = true }); menu(true); l2(); menu(false); go(10); n = #sent; menu(true); W.buttons.B = true; go(2); W.buttons.B = nil; menu(false); n = #sent; go(200); check(not has("not done") and #sent <= n + 1 and not W.alone, "you order something else on their way: dropped, they follow you again")
 seat(); W.sits = { [PA] = { CAR, -1 } }; W.incar[PA] = true; menu(true); check(SEAT_ROW() == "MOVE OVER", "at the wheel: L2 moves them over"); l2(); go(60); check(#sent == 1 and sent[1] == "shuffle" and has("sits in the passenger seat"), "and they do")
+-- the glow on the car they get in: the one the order would be about while the menu is open, then the one they go to, until they sit
+do
+  local keep, LIT, SET, V, off = N["GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY"], {}, 0, CAR, nil
+  N["GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY"] = { "h,b,v3->", function(h, on, v) local r, g, b = string.unpack("<fff", v); assert(h == CAR or h == VAN, "only cars"); assert(not on or (r > g * 2 and b > g), "pink"); LIT[h] = on or nil; SET += 1 end }
+  local F, old, mem, runs = nil, {}, PROMPT_MEMORY, GRAB_RUN
+  local function put(name, sig, f) old[name] = N[name] or false; N[name] = { sig, f } end
+  put("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", function(h, which) return F.focus == true and which == 1 end)
+  put("ENTITY::_PREVENT_ENTITY_INTERACTION", "h,b->", function(h, on) assert(h == CAR or h == VAN); F.alone = on; F.puts = (F.puts or 0) + 1 end)
+  put("GRAPHICS::_REMOVE_ENTITY_FROM_ENTITY_MASK", "h->", function(h) assert((h == CAR or h == VAN) and F.alone, "first on the list, then the colour off"); F.blue, F.pink = 0, nil end)
+  put("GRAPHICS::_ADD_ENTITY_TO_ENTITY_MASK_WITH_INTENSITY", "h,i32,f32->", function(h, channel, much) assert((h == CAR or h == VAN) and channel == 5 and much > 0.4 and much < 0.95); F.pink = much end)
+  GRAB_RUN = function(at, a, b, list, c)
+    if at == 0xC51680 then return 0x690000000 elseif at == 0x2800D50 then assert(a == 0x690000000 and W.lock == 1, "the list is read under the lock"); return if F.alone then 1 else 0
+    elseif at == 0x25D40F0 then assert(a == 0x760000000 and b == 7); F.slot = (F.slot or 0) + 1; return 0 end
+    return if runs then runs(at, a, b, list, c) else nil end
+  PROMPT_MEMORY = function(a, size) local b = buffer.create(size)
+    if a == 0x690000028 then ptr(b, 0, "0x0000000691000000") elseif a == 0x69100001C then buffer.writeu32(b, 0, 1) elseif a == 0x691000020 then ptr(b, 0, "0x0000000692000000") elseif a == 0x692000000 then ptr(b, 0, "0x0000000693000000")
+    elseif a == 0x693000010 then buffer.writeu32(b, 0, 9) elseif a == 0x693000030 then buffer.writeu32(b, 0, F.blue) elseif a == 0x693000020 then buffer.writeu32(b, 0, math.floor((F.pink or 0) * 255) * 256)
+    elseif a == 0x7FFFF4F80000 + 0x9AAE570 then ptr(b, 0, "0x0000000760000000") else return mem(a, size) end
+    return b end
+  local function glow(o) LIT, SET, F = {}, 0, { blue = 0x59BF, alone = o and o.alone }; seat(o); MOD_MENU("glow_things", true); go(5) end
+  local function lit() return (if LIT[CAR] then "car" else "") .. (if LIT[VAN] then "van" else "") end
+  glow(); check(lit() == "", "no menu: no car glows"); menu(true); check(lit() == "car", "the menu open: the car it would be glows: " .. lit()); menu(false); go(5); check(lit() == "", "closed without an order: off again")
+  menu(true); l2(); check(lit() == "car", "ordered: it goes on glowing: " .. lit()); menu(false); go(4); check(SEATED(PA) ~= nil or lit() == "car", "also with the menu closed, while they walk"); go(120); check(SEATED(PA) ~= nil and lit() == "", "they sit: off"); local n = SET; go(60); check(SET == n, "and left alone from then on")
+  menu(true); check(SEAT_ROW() == "GET OUT" and lit() == "", "seated: calling them out lights nothing"); menu(false)
+  glow({ stuck = true }); menu(true); l2(); menu(false); go(60); check(lit() == "car", "on their way: it glows"); menu(true); W.buttons.B = true; go(2); W.buttons.B = nil; menu(false); go(200); check(lit() == "", "another order: off")
+  glow({ stuck = true }); menu(true); l2(); menu(false); go(60); MOD_MENU("glow_things", false); go(5); check(lit() == "", "switched off meanwhile: off")
+  glow({ stuck = true }); menu(true); l2(); menu(false); go(60); W.cut = true; go(5); check(lit() == "", "a cutscene: off"); W.cut = nil
+  glow({ sits = { [id(9)] = { CAR, 0 } } }); menu(true); check(lit() == "", "the seat is taken: that car doesn't glow"); menu(false)
+  glow({ mission = true }); menu(true); check(lit() == "", "not in a mission"); menu(false)
+  glow({ used = {}, lastcar = false, around = { VAN, CAR }, marked = { CAR }, van = 4, car = 5 }); menu(true); check(lit() == "car", "the same one the order takes, not the other: " .. lit()); l2(); check(sent[1] == "car2", "and that is where they go"); menu(false)
+  -- the wave of the glow goes by the picture's clock: at normal speed while the menu slows the game and something glows
+  do
+    glow(); check(PICTURE_CLOCK == false and PICTURE_CLOCK_PLACED, "the picture's clock: placed early, left alone without the menu"); menu(true); check(PICTURE_CLOCK == true and lit() == "car", "the menu open and a car lit: at normal speed"); menu(false); go(5); check(PICTURE_CLOCK == false and has("the picture's clock went at normal speed for"), "closed: left alone again, and the log says how it went")
+    glow({ stuck = true }); menu(true); l2(); menu(false); go(60); check(lit() == "car" and PICTURE_CLOCK == false, "the car still lit, the menu closed: the game isn't slow, left alone")
+    glow({ sits = { [id(9)] = { CAR, 0 } } }); menu(true); check(lit() == "" and PICTURE_CLOCK == false, "the menu open, nothing lit: left alone"); menu(false)
+    glow(); menu(true); MOD_MENU("glow_things", false); go(5); check(PICTURE_CLOCK == false, "switched off meanwhile: left alone"); menu(false)
+    local function near(a, b) return math.abs(a - b) < 0.001 end
+    local at = 0; for _ = 1, 100 do at = AHEAD(at, 0.004, 0.25, true) end; check(near(at + 400, 1600), "the game at a quarter: 1.6 seconds pass in the picture while 0.4 pass in the game: " .. at)
+    check(near(AHEAD(5, 0.016, 1, true), 5) and near(AHEAD(5, 0, 0.25, true), 5), "at normal speed or paused it gains nothing"); check(AHEAD(0, 0.016, 0, true) < 400, "a game that stands still: no endless leap")
+    local n = 0; at = 1200; while at > 0 and n < 1000 do local to = AHEAD(at, 0.016, 1, false); assert(to < at and at - to <= 4.001); at = to; n += 1 end; check(at == 0 and n == 300, "afterwards it goes back a little every frame, never past the game's: " .. n)
+  end
+  -- the car right at you is the one, whoever sits in it, measured to its outside
+  do
+    local model = N["ENTITY::GET_ENTITY_MODEL"]; N["ENTITY::GET_ENTITY_MODEL"] = { model[1], function(h) return if h == VAN then 0xBEEF else model[2](h) end }
+    local STRANGER = id(9)
+    local function at(o) o.around = o.around or { VAN, CAR }; o.marked = o.marked or {}; glow(o); menu(true) end
+    at({ car = 6, van = 1.5, sits = { [STRANGER] = { VAN, -1 } } }); check(lit() == "van", "you stand at a car with a driver, your last one is 6 m away: the one you stand at glows: " .. lit()); l2(); check(sent[1] and string.sub(sent[1], 1, 3) == "van", "and your partner goes there: " .. tostring(sent[1])); menu(false)
+    at({ car = 6, van = 1.5, marked = { CAR }, sits = { [STRANGER] = { VAN, -1 } } }); check(lit() == "van", "also when the other one is yours: " .. lit()); menu(false)
+    at({ car = 3.5, van = 5, long = { [0xBEEF] = 4.5 } }); check(lit() == "van", "a long one you touch, its middle further off than that of a small one: " .. lit()); menu(false)
+    at({ car = 6, van = 1.5, fast = { [VAN] = 9 } , sits = { [STRANGER] = { VAN, -1 } } }); check(lit() == "car", "one that drives past isn't meant: " .. lit()); menu(false)
+    at({ car = 6, van = 1.5, sits = { [STRANGER] = { VAN, 0 } } }); check(lit() == "", "its seat is taken: no other car glows instead: " .. lit()); l2(); check(#sent == 0 and string.find(SHOWN, "No free passenger seat", 1, true) ~= nil, "and the order says so"); menu(false)
+    at({ car = 6, van = 5, sits = { [STRANGER] = { VAN, -1 } } }); check(lit() == "car", "a driver in one a few steps off: not that one: " .. lit()); menu(false)
+    N["ENTITY::GET_ENTITY_MODEL"] = model
+  end
+  glow(); MOD_MENU("glow_things", false); go(3); menu(true); l2(); menu(false); go(60); check(SET == 0, "switched off: nothing is ever lit")
+  check(not has("turned off:"), "and nothing is turned off")
+  -- focus mode paints over the glow: the car is pink there by focus mode itself, as the guards are, also your own: its white goes until the glow ends
+  glow({ marked = {} }); menu(true); check(lit() == "car" and F.alone and F.blue == 0 and not F.pink, "not your car: focus mode leaves it alone, no pink of its own yet"); F.focus = true; go(3); check(F.pink and F.slot and lit() == "car", "in focus mode: painted pink")
+  F.blue = 0x59BF; go(2); check(F.blue == 0 and F.pink, "coloured again meanwhile: taken off, still pink"); n = F.slot; go(5); check(F.slot == n + 5, "the pink is put in its slot once every frame"); F.focus = false; go(2); check(not F.pink and F.alone and lit() == "car", "out of focus mode: the usual glow only")
+  F.focus = true; go(2); menu(false); go(5); check(lit() == "" and F.alone == false and not F.pink and F.puts == 2, "the menu closed: the pink off and back off the list")
+  glow({ marked = {} }); F.focus = true; menu(true); l2(); menu(false); go(4); check(SEATED(PA) ~= nil or F.pink, "ordered in focus mode: pink on their way"); go(120); check(SEATED(PA) ~= nil and not F.pink and F.alone == false, "they sit: all off")
+  glow({}); F.focus = true; menu(true); go(5); check(lit() == "car" and F.alone and F.pink and F.blue == 0 and has("yours, focus mode leaves it alone, its colour was 0000 000059BF"), "your own car: its white goes, pink like the others, and the log has the white"); F.blue = 0x59BF; go(2); check(F.blue == 0 and F.pink, "the white comes back meanwhile: taken off again"); menu(false); go(5); check(F.alone == false and not F.pink and F.puts == 2 and lit() == "", "afterwards focus mode may give it its white again")
+  glow({ marked = {}, alone = true }); F.focus = true; menu(true); go(5); check(F.pink and not F.puts, "one the game itself left alone already: pink too"); menu(false); go(5); check(F.alone and not F.puts and not F.pink, "and it stays on the game's list")
+  check(not has("turned off:"), "nothing is turned off in focus mode either")
+  PROMPT_MEMORY, GRAB_RUN = mem, runs; for name, was in old do N[name] = was or nil end
+  N["GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY"] = keep
+end
 -- locked car: never opens it by itself; walks to passenger door, spawns slim jim or key cloner prompt + action, never unlocks on a timer, opens door without warp flag
 do
   local prev_mem = PROMPT_MEMORY
@@ -952,12 +1035,13 @@ do
   CAR_UNLOCK = { done = 0, state = 0 }
   seat({ car_lock = 7, car_key_locked = true, car_has_keys = false, dist = 3.3, partner_phone = true }); menu(true); l2(); menu(false); go(60)
   check(#sent == 0 and CAR_UNLOCK.def == 0xF556F2B6 and CAR_UNLOCK.added and W.blocked_events == true and (W.played_anim or 0) > 0 and W.played_anim_dict == 0x2D99A53D and (W.last_walk_speed or 0) >= 2 and W.spawned_model == 0x621B2B93 and W.prop_attached and W.prop_attached.bone == 42 and W.phone_cleared and W.secondary_cleared and W.set_heading and math.abs(W.set_heading - math.pi / 2) < 0.05 and has("slim jim prompt"), "locked car (slim jim): clears phone, faces passenger door, attaches door shim prop to right hand, plays slim jim animation, never unlocks on a timer")
-  CAR_UNLOCK.done, CAR_UNLOCK.state = 1, 2; go(30)
+  QUIET = nil; go(1); check(QUIET ~= nil, "the prompt for a locked car: your own gun is quiet")
+  CAR_UNLOCK.done, CAR_UNLOCK.state = 1, 2; go(30); QUIET = nil; go(1); check(QUIET == nil and has("lock: your gun was kept quiet for"), "the car open: it works again")
   check(#sent == 1 and sent[1] == "car2" and W.last_enter_flags == 1 and CAR_UNLOCK.aborted == 0x36F47E0 and CAR_UNLOCK.deleted and CAR_UNLOCK.full_unlocked and W.prop_deleted and W.blocked_events == false and W.car_lock == 1 and not W.car_key_locked, "slim jim finished: full unlock, deletes shim prop, aborts & removes prompt, enters without warp flag 64")
   CAR_UNLOCK = { done = 0, state = 0 }
   seat({ car_lock = 7, car_key_locked = true, car_has_keys = true, dist = 3.3 }); menu(true); l2(); menu(false); go(60)
   check(#sent == 0 and CAR_UNLOCK.def == 0x18476421 and CAR_UNLOCK.added and CAR_UNLOCK.item_started and W.blocked_events == true and has("key cloner prompt"), "locked car (key cloner): faces door, starts key cloner prompt and key cloner item action, never unlocks on a timer")
-  CAR_UNLOCK.done, CAR_UNLOCK.state = 1, 4; go(10)
+  CAR_UNLOCK.done, CAR_UNLOCK.state = 1, 4; go(10); QUIET = nil; go(1); check(QUIET == nil, "you left the prompt of the car: it works again")
   check(#sent == 0 and CAR_UNLOCK.aborted == 0x36F58F0 and CAR_UNLOCK.deleted and CAR_UNLOCK.item_stopped and W.blocked_events == false and W.car_lock == 7 and has("car unlock left"), "key cloner cancelled: aborts prompt, stops item action, removes prompt, car stays locked")
   -- CANCEL UNLOCK row in Crims menu cancels an active key clone cleanly
   CAR_UNLOCK = { done = 0, state = 0 }
@@ -969,6 +1053,22 @@ do
   seat({ car_lock = 7, car_key_locked = true, car_has_keys = true, dist = 3.3 }); menu(true); l2(); menu(false); go(60)
   W.me_entering = true; W.buttons.Y = true; go(2); W.buttons.Y = nil; go(5)
   check(#sent == 0 and CAR_UNLOCK.aborted == 0x36F58F0 and CAR_UNLOCK.deleted and CAR_UNLOCK.item_stopped and (W.me_cleared or 0) >= 1 and W.me_entering == nil and has("you tried to enter the car"), "pressing Triangle during key clone cancels unlock, aborts prompt, clears player enter-car task")
+  -- The key clone is finished: the game unlocks the car and has you get in yourself, before the mod looks at the prompt again (1 January, 19:03:16 and 19:04:00)
+  CAR_UNLOCK = { done = 0, state = 0 }
+  seat({ car_lock = 7, car_key_locked = true, car_has_keys = true, dist = 3.3 }); menu(true); l2(); menu(false); go(60)
+  CAR_UNLOCK.done, CAR_UNLOCK.state = 1, 3; W.car_lock, W.car_key_locked = 1, false; W.me_entering = true; go(40)
+  check(not has("you tried to enter the car") and not has("Unlock cancelled") and W.me_entering and not W.me_cleared and #sent == 1 and sent[1] == "car2" and CAR_UNLOCK.item_stopped and CAR_UNLOCK.deleted, "key clone finished and you get in at once: not cancelled, you are left alone, your partner gets in too")
+  -- "Hide text popups": the messages stay off the screen and go into the log, what broke is still shown
+  for _, hide in { false, true } do
+    CAR_UNLOCK = { done = 0, state = 0 }
+    seat({ car_lock = 7, car_key_locked = true, car_has_keys = true, dist = 3.3 }); MOD_MENU("no_popups", hide); if hide then MOD_MENU("debug", true) end
+    menu(true); l2(); menu(false); go(60); menu(true); l2(); menu(false); go(5); DRAWN = {}; MOD_DRAW()
+    check((drawn("text", "UNLOCK CANCELLED") ~= nil) == not hide or hide and drawn("text", "TEXT POPUPS: HIDDEN") ~= nil, "a message is on the screen, or in the debug view when hidden: " .. tostring(hide))
+    check((has("text: Unlock cancelled") and true or false) == not hide and (has("text, hidden: Unlock cancelled") and true or false) == hide and has("you cancelled the unlock") and CAR_UNLOCK.deleted, "Hide text popups " .. (if hide then "on: no message, the order works as before" else "off: the message as before"))
+    if hide then MOD_MENU("debug", false); go(3); DRAWN = {}; MOD_DRAW(); check(drawn("text", "UNLOCK CANCELLED") == nil, "hidden: nothing of it on the screen") end
+  end
+  CAR_UNLOCK = nil
+  seat({ broken = "TASK::TASK_ENTER_VEHICLE" }); MOD_MENU("no_popups", true); menu(true); l2(); go(30); check(has("text: Better Crims: seat turned off"), "hidden, but something broke: that is still shown"); MOD_MENU("no_popups", false)
   CAR_UNLOCK = nil; PROMPT_MEMORY = prev_mem
 end
 -- Crims page: Passenger seat row gets FLOATS even when Cross (0x0E235304) was the first game row (S.like)
@@ -1000,8 +1100,14 @@ seat(); menu(true); check(OURS() == 1, "Crims is up"); MOD(BRIDGE); store.seat =
 seat(); add_row(0x0649069F); menu(true); check(OURS() == 1 and has("1 rows of an older version"), "a row left by a version that didn't keep its handles: gone too"); menu(false); go(5)
 seat(); menu(true); HAND_OVER(); go(10); check(OURS() == 0 and THEIRS() == 2 and has("a page of its own"), "Hand over...: nothing of ours on the game's page"); W.buttons.RT = true; go(8); W.buttons.RT = nil; check(OURS() == 0 and THEIRS() == 2, "and R2 opens nothing there"); W.buttons.CROSS = true; W.buttons.A = true; go(3); W.buttons.CROSS = nil; W.buttons.A = nil; check(#sent == 0, "Cross is the game's"); menu(false)
 seat(); menu(true); go(5); for kind in { [0xC11A5A52] = 1, [0x0E235304] = 1 } do row(kind).flags = 4 end; go(5); check(row(0x0649069F).flags == 4, "third person: Crims floats with the rest"); W.fp = nil; menu(false); go(5); W.fp = true; go(3); local before = 0; for _, v in SPOTS do if v ~= string.rep("\0", 12) then before += 1 end end; check(before > 0, "first person: in place before the menu opens"); menu(true); go(3)
-for _, turn in { { 0, 0 }, { 135, 0 }, { -60, 50 }, { 20, -70 } } do W.yaw, W.pitch = turn[1], turn[2]; go(3); local n = 0; for at, v in SPOTS or {} do local a, b, c = string.unpack("<fff", v); local x, y, far = ON_SCREEN(a, b, c); n += 1; check(math.abs(x - 0.65) < 0.01 and math.abs(y - 0.4) < 0.01 and math.abs(far - 2) < 0.01, `first person, turned {turn[1]} {turn[2]}: the menu floats in front of you: {x} {y} {far}`) end; check(n > 0, "it has a place") end
-check(row(0x0649069F).flags == 4 and has("in front of you, first person"), "and it still floats"); W.fp = nil; W.yaw, W.pitch = nil, nil; go(5); for _, v in SPOTS do local a, b, c = string.unpack("<fff", v); check(a == 0 and b == 0 and c == 0, "third person again: the game's own place") end; menu(false); go(5)
+W.radians = true; for _, turn in { { 0, 0 }, { 135, 0 }, { -60, 50 }, { 20, -70 }, { 180, 0 }, { -147, -10 }, { 90, 0 } } do W.yaw, W.pitch = turn[1], turn[2]; go(3); local n = 0; for at, v in SPOTS or {} do local a, b, c = string.unpack("<fff", v); local x, y, far = ON_SCREEN(a, b, c); n += 1; check(math.abs(x - 0.65) < 0.01 and math.abs(y - 0.4) < 0.01 and math.abs(far - 2) < 0.01, `first person, turned {turn[1]} {turn[2]}: the menu floats in front of you: {x} {y} {far}`) end; check(n > 0, "it has a place") end; check(has("menu point: on the screen") and not has("menu point: off the screen"), "the log says the menu is on the screen")
+check(row(0x0649069F).flags == 4 and has("in front of you, first person"), "and it still floats"); for _ = 1, 400 do NOW += 1 / 60; go(1) end; W.fp = nil; go(5); check(has("speed: first person") and has("frames a second, this mod"), "the log says how fast first person was"); W.yaw, W.pitch, W.radians = nil, nil, nil; go(5); for _, v in SPOTS do local a, b, c = string.unpack("<fff", v); check(a == 0 and b == 0 and c == 0, "third person again: the game's own place") end; menu(false); go(5)
+-- The rows of a page share what they hang on, made with the first of them: no point in its record then, and the page hangs on your head for good.
+function PLACED_ROWS(what, many, at) check(#MADE_AT == many, `{what}: {many} rows made, {#MADE_AT}`); for _, m in MADE_AT do local x, y, far = 0, 0, 0; if m[2] ~= 0 or m[3] ~= 0 then x, y, far = ON_SCREEN(m[2], m[3], m[4]) end; local good = math.abs(x - 0.65) < 0.01 and math.abs(y - 0.4) < 0.01 and math.abs(far - 2) < 0.01; if at then good = math.abs(m[2] - at[1]) < 0.01 and math.abs(m[3] - at[2]) < 0.01 and math.abs(m[4] - at[3]) < 0.01 end; check(good, `{what}: the row {string.format("%08X", m[1])} has its place in front of you when it is made: {m[2]} {m[3]} {m[4]}`) end; MADE_AT = nil end
+for _, turn in { { 0, 0 }, { 180, 0 }, { -90, 20 }, { 90, -30 } } do for _, rows in { { 0xC11A5A52, 0x0E235304 }, { 0xC11A5A52, 0x2FE1502C } } do
+  seat({ game_rows = rows, fp = true, radians = true, yaw = turn[1], pitch = turn[2] }); menu(true); go(5); for _, kind in { 0xC11A5A52, 0x8EF9F631, 0x0E235304, 0x2FE1502C } do FORGET(kind) end
+  MADE_AT = {}; W.buttons.RT = true; go(2); W.buttons.RT = nil; go(8); PLACED_ROWS(`first person, turned {turn[1]} {turn[2]}, the Crims page`, 1); menu(false); W.fp, W.radians, W.yaw, W.pitch = nil, nil, nil, nil; go(5)
+end end
 seat({ hidden = true }); menu(true); go(20); check(OURS() == 1 and has("made again"), "the game refuses the row: made again"); go(60); check(OURS() == 0 and string.find(MOD_ROWS(), "drawn:crims", 1, true) and has("drawn instead"), "four times: drawn"); l2(); check(#sent == 1, "and it works"); menu(false); go(5)
 seat({ broken = "PLAYER::_REQUEST_INTERACTION_PRIORITY" }); menu(true); W.buttons.RT = true; go(3); W.buttons.RT = nil; go(20); check(has("crims turned off"), "a game function fails: only the page goes"); menu(false); go(5)
 seat(); MOD_MENU("binds", true); MOD_MENU("bind_crims", true); go(3); W.buttons.L3 = true; go(3); W.buttons.L3 = nil; go(10); check(store.pad_crims == "L3", "Crims can be on another button"); menu(true); W.buttons.RT = true; go(4); W.buttons.RT = nil; check(THEIRS() == 3, "another button for it: not R2"); menu(false)
@@ -1013,8 +1119,19 @@ seat({ game_rows = { 0xC11A5A52 } }); W.sits = { [PA] = { CAR, -1 } }; W.incar[P
 check(SEAT_ROW() == "GET OUT" and ON_MENU("YOU DRIVE"), "moved over: the menu gets \"You drive\" back"); W.buttons.A = true; go(3); W.buttons.A = nil; menu(false); check(OURS() == 0 and SEAT_ROW() == nil, "gone with the menu")
 go(200); check(SEATED(PA)[2] == -1 and W.still and W.said[#W.said][2] == 0xBD83D4B3 and W.said[#W.said - 1][2] == 0x4A3A54B2, "they go back to the wheel and stay there"); menu(true); go(10); check(SEAT_ROW() == "MOVE OVER" and ON_MENU("YOU DRIVE") == nil, "and can move over again")
 l2(); menu(false); go(200); menu(true); l2(); menu(false); go(30); check(SEATED(PA) == nil, "called out after that"); menu(true); go(10); check(ON_MENU("YOU DRIVE") == nil, "the game has its own \"You drive\" then")
-seat({ used = {}, last = VAN, around = { CAR } }); menu(true); l2(); check(sent[1] == "van2", "another car further away than the one used last: that one")
+seat({ used = {}, last = VAN, around = { CAR, VAN } }); menu(true); l2(); check(sent[1] == "van2", "another car further away than the one used last: that one")
 seat({ used = {}, last = CAR, car = 30, around = { VAN } }); menu(true); l2(); check(sent[1] == "van2", "you stand next to one you never sat in: that one, not the last one far away: " .. tostring(sent[1])); seat({ used = {}, last = CAR, car = 30, around = {} }); menu(true); l2(); check(sent[1] ~= nil and sent[1] ~= "van2", "none next to you: the last one, wherever it is: " .. tostring(sent[1]))
+do -- 1.12.99: they ran 140 m to a car he had left behind, and no car he walked up to was taken
+  local function picks(o, want, why) o.used = {}; o.last = CAR; seat(o); menu(true); l2(); local got = if sent[1] then string.gsub(sent[1], "%d", "") else "none"; check(got == want, why .. ": " .. got) end
+  picks({ car = 140, marked = {}, around = {} }, "none", "a stranger's car left behind 140 m away: nobody runs there"); check(SEAT_ROW() == nil and has("too far away"), "and there is no order for it")
+  picks({ car = 140, marked = {}, around = { VAN }, van = 8 }, "van", "a car 8 m from you, the last one 140 m away: the one by you")
+  picks({ car = 26, marked = {}, around = { VAN }, van = 8 }, "van", "the same with the last one 26 m away")
+  picks({ car = 140, marked = { CAR }, around = { VAN }, van = 8 }, "van", "and with your own car far away")
+  picks({ car = 7, marked = {}, around = { CAR, VAN }, van = 6 }, "car", "the last one by you too and none right next to you: the last one")
+  picks({ car = 140, marked = {}, around = { VAN }, van = 12 }, "none", "one 12 m from you isn't by you")
+  picks({ car = 30, marked = {}, around = {} }, "car", "none by you, the last one 30 m away: that one")
+  picks({ car = 140, marked = { CAR }, around = {} }, "car", "your own car, wherever it is")
+end
 seat(); menu(true); l2(); menu(false); go(120); W.dist = 60; W.still = nil; go(10); check(W.still and SEATED(PA) ~= nil, "far away: told to sit still again"); for i = 1, 3 do W.sits[PA] = nil; W.incar[PA] = nil; W.still = nil; go(150); check(SEATED(PA) ~= nil and W.still and W.alone and #sent == 1 + i, "got out far away: back in") end
 W.sits[PA] = nil; W.incar[PA] = nil; W.still = nil; go(150); check(SEATED(PA) == nil and #sent == 4 and not W.alone, "three times, then they come along")
 seat(); menu(true); l2(); menu(false); go(120); W.dist = 60; W.fight = true; W.still = nil; go(10); check(not W.still, "in a fight they may move"); W.sits[PA] = nil; W.incar[PA] = nil; go(100); check(#sent == 1, "and get out")
@@ -1055,9 +1172,9 @@ GRAB_RUN = function(at, a, b, list, c) if not W.shop then return nil end
   if at == 0x3446EA0 then assert(a == 0x713800000); return if W.stale and W.stale > NOW_TICK() then 0x719999000 else 0x719000000 end
   if at == 0x50DA490 then assert(a == 7 and W.lock == 1); return 0x722000000 end
   if at == 0x526E340 then return 0x710000000 elseif at == 0x4DA10F0 then assert(a == 5); return 0x711000000
-  elseif at == 0x4F3EA40 then assert(a == 0x712000000 and (b == 13 or b == 0x16B)); return if b == 13 then 0 else 0x713800000
+  elseif at == 0x4F3EA40 then assert(a == 0x712000000 and (b == 13 or b == 0x16B or b == 0)); return if b == 13 or b == 0 then 0 else 0x713800000 -- 0: hands up, nobody here
   elseif at == 0x1778ED0 then assert(a == 0x715000000 and b == 9); return 0x714000000 elseif at == 0x134D000 then return 0x720000000 + G.aim * 0x1000
-  elseif at == 0x17AC740 then assert(a == SITE and b == 11); LAST_CASE = nil; if W.route then W.i_side = c end; return 0x719000000 elseif at == 0x4DD11E0 then return 1 elseif at == 0x4FA4E80 then return 0x718000000
+  elseif at == 0x17AC740 then assert(a == SITE and b == 11); LAST_CASE = nil; if W.route or W.window then W.i_side = c end; return 0x719000000 elseif at == 0x4DD11E0 then return 1 elseif at == 0x4FA4E80 then return 0x718000000
   elseif at == 0x344A070 then assert(a == 0x713800000); PUT_NUMBER(b_raw(b, list), W.out and 50 or 3, true); return 0
   elseif at == 0x312470 then local n = (list - 0x720000000) / 0x1000; PUT_NUMBER(a, 0xB001); return 0
   elseif at == 0x2FAE020 then assert(W.lock == 1 and a == 0x714000000 and NUMBER_AT(list) == 64); G.extra = {}; for i = 1, NUMBER_AT(list + 4) do local n = NUMBER_AT(list + 4 + 4 * i) % 0x20000; assert(n ~= G.aim and not shop(11, G.i).gone[n], "never one that is gone"); table.insert(G.extra, n) end; return 0 end
@@ -1071,7 +1188,7 @@ N["SCRIPT::_GET_FIXTURE_ROBBERY_INFO"] = { "u32,i32,buf->b", function(s, i, b) a
   buffer.writei32(b, if k == 2 then 0xC else 0x10, one[2]); return true end }
 N["SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM"] = { "u32,i32,i32,h,buf->b", function(s, k, i, h, b) assert(s == SITE and h == id(0) and shop(k, i)); FIX_X = shop(k, i)[3] or 0; buffer.writef32(b, 8, FIX_X); return true end }
 local function rob(how, k, i) assert(shop(k, i)[2] > 0, "never an empty one"); table.insert(sent, how .. k .. ":" .. i); if W.fails and W.fails[how .. k] then return end; local s = shop(k, i); if k == 11 and s.n == nil then s.n, s.gone = s[2], {} end; W.at = { k, i }; W.task = if how == "for" then 0x69 else 0xA6; W.done_at = NOW_TICK() + (W.slow or 2) * 30 end
-N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"] = { "h,i32,u32,i32,i32,h,h,u32,f32,b->", function(p, m, s, k, i, a, b, v, f, z) assert(p == PA and m == 2 and s == SITE and a == id(0) and b == id(0) and v == 0 and (f == 2 or f == 3) and z == false); W.pace = f; rob("for", k, i) end }
+N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"] = { "h,i32,u32,i32,i32,h,h,u32,f32,b->", function(p, m, s, k, i, a, b, v, f, z) assert(p == PA and m == 2 and s == SITE and a == id(0) and b == id(0) and v == 0 and (f == 2 or f == 3) and z == false); W.pace = f; rob("for", k, i); if W.window and W.local_x > 0 then W.street = true; W.outings = (W.outings or 0) + 1; W.dist = shop(k, i)[3] + 0.9 end end }
 N["TASK::_STUFF_ROBBERY_ITEM_FROM_OBJECT"] = { "h,u32,i32,i32,h,h->", function(p, s, k, i, a, b) assert(p == PA and s == SITE and a == id(0) and b == id(0)); rob("from", k, i) end }
 N["INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_OBJECT"] = { "h->i32", function(e) local n = string.byte(e, 16); return if W.bags[n] and W.bags[n].show then 5000 + n else -1 end }
 N["INVENTORY::_INVENTORY_CAN_OBJECT_HAVE_INVENTORY"] = { "h->b", function() return false end }
@@ -1081,10 +1198,12 @@ N["INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD"][2] = function(inv, g, i, out
     if n == inv - 5000 and i == 0 and b.deep then rec(out, 200, 0x51, n, 7, 1); return true elseif n == 200 and i == 0 then rec(out, 201, 0xB001, 200, 8, 0); buffer.writei32(out, 0x30, b.deep); return true end; return false end; return child_before(inv, g, i, out) end
 N["INTERIOR::GET_INTERIOR_FROM_ENTITY"] = { "h->i32", function(h) return if h == PA and W.street then 0 else 5 end }
 N["INTERIOR::GET_INTERIOR_AT_COORDS"] = { "v3->i32", function() return W.out and 0 or 5 end }
+-- W.window: the case stands in the shop window, past it is the street, and this is where they stand when they come back in. W.blind: what the game says about the floor is the same everywhere.
+N["INTERIOR::GET_INTERIOR_FROM_COLLISION"] = { "v3->i32", function(at) local x = string.unpack("<f", at); if W.blind then return W.blind end; if W.window then for _, t in W.shop do if t[1] == 11 and math.abs(x - t[3] - 1) < 0.3 then return 0 end end end; return 5 end }
 N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"] = { "u32,i32,i32,h,u32->", function(s, k, i, p, e) assert(s == SITE and k == 11 and p == PA and e == 0xA7DAF862); table.insert(sent, "smash" .. i); if not W.tough then W.glass = nil; W.out = nil end end }
 N["INVENTORY::_INVENTORY_ADD_ITEM_BY_GUID"] = { "i32,buf->i32", function(inv, b) assert(inv > 5000 and ADD_TYPE(b) == 0xDF027728 and buffer.readu32(b, 8) == 0xC53CD33B and buffer.readi32(b, 0x28) == 1 and buffer.readu8(b, 0x2C) == inv - 5000 and buffer.readu32(b, 0x3C) == 0xE2F17C38 and buffer.readi32(b, 0x40) == -1); table.insert(W.bags[inv - 5000].loot, { buffer.readu32(b, 0x24), 1 }); return 77 end }
 N["TASK::TASK_GO_TO_COORD_ANY_MEANS"] = { "h,v3,f32,h,b,u32,f32->", function(p, to, sp, v, b, h, f) W.walk_to = string.unpack("<f", to); assert(p == PA and (sp == 2 or sp == 3) and v == id(0) and b == false and h == 1065091 and f == -1); table.insert(sent, "walk"); if W.toward and not W.no_way then W.dist += (if W.toward > W.dist then 1 else -1) * (math.abs(W.toward - W.dist) - 2) end end }
-N["ENTITY::GET_ENTITY_SPEED"] = { "h->f32", function(h) assert(h == PA); return W.speed or 1 end }
+N["ENTITY::GET_ENTITY_SPEED"] = { "h->f32", function(h) if h == CAR or h == VAN then return W.fast and W.fast[h] or 0 end; assert(h == PA); return W.speed or 1 end }
 N["INVENTORY::_INVENTORY_IS_INVENTORY_ROOT_GUID"] = { "i32,buf->", function(i, g) assert(i > 5000); put(g, i - 5000) end }
 local PATHS = 0
 local TO = 0
@@ -1117,9 +1236,11 @@ N["TASK::TASK_CLIMB"] = { "h,b->", function(h, f) assert(h == PA and f == true);
 N["PED::IS_PED_CLIMBING"] = { "h->b", function(h) assert(h == PA); return W.climbs ~= nil and NOW_TICK() < W.climbs end }
 N["TASK::CLEAR_PED_TASKS_IMMEDIATELY"] = { "h,b,b->", function(h, a, b) assert(h == PA and a == false and b == true); W.cuts = (W.cuts or 0) + 1 end }
 N["PED::IS_PED_RAGDOLL"] = { "h->b", function() return false end }
+N["PED::WAS_PED_KNOCKED_OUT"] = { "h->b", function(h) return OUT_COLD ~= nil and OUT_COLD[h] == true end } -- OUT_COLD[who]: knocked out on the floor
+N["PED::_IS_PED_LYING_DOWN"] = { "h->b", function(h) return OUT_COLD ~= nil and OUT_COLD[h] == true end }
 N["PED::_GET_BLOCKING_OF_NON_TEMPORARY_EVENTS"] = { "h->b", function() return true end }
 N["TASK::TASK_GO_STRAIGHT_TO_COORD"] = { "h,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64->", function(p) assert(p == PA); table.insert(sent, "straight"); if W.bench then if W.top and W.dist > W.bench then W.dist = 13 else W.dist = W.bench - 0.5 end end end }
-N["TASK::TASK_GO_TO_ENTITY"] = { "h,h,i32,f32,f32->", function(p, m) assert(p == PA and m == ME); table.insert(sent, "come"); W.nogive = nil end }
+N["TASK::TASK_GO_TO_ENTITY"] = { "h,h,i32,f32,f32->", function(p, m) assert(p == PA and m == ME); table.insert(sent, "come"); W.nogive = nil; if W.window then W.street = false; W.dist = W.window end end }
 N["TASK::GET_SCRIPT_TASK_STATUS"][2] = function(a, t, u) if t == 0x69 or t == 0xA6 then assert(a == PA); return if W.at and W.task == t then 1 else 7 end; return old.state(a, t, u) end
 N["TASK::_IS_LOOT_TASK_INTERRUPTIBLE"][2] = function(a, b) if a == PA and W.at then return false end; return old.free(a, b) end
 N["TASK::CLEAR_PED_TASKS"][2] = function(h, ...) if W.at then assert(h == PA); W.at = nil; table.insert(sent, "stop"); return end; old.clear(h, ...) end
@@ -1185,6 +1306,7 @@ bags({ [50] = { on = ME, at = "back", loot = {} } }, { fumble = true }); fill(50
 
 shopping({ { 11, 1, 3 }, { 11, 1, 4 } }, { bags = { [60] = { on = PA, at = "back", loot = {}, show = true, deep = 10 } } }); hold(true); l1(); hold(false); rgo(20); check(has("back 19.0%") and has("bag inside: 19.0% 0:00000051"), "loot deeper in their bag is found, and where is in the log")
 shopping(goods(), { slow = 10 }); hold(true); l1(); hold(false); run(35); DRAWN = {}; W.keys.END = true; rgo(3); W.keys.END = nil; rgo(3); check(store.debug == true, "F7 turns the debug view on"); W.keys.END = true; rgo(3); W.keys.END = nil; rgo(3); check(store.debug == false, "and off")
+MOD_MENU("debugging", false); rgo(3); W.keys.END = true; rgo(3); W.keys.END = nil; rgo(3); check(store.debug == false, "Debugging off: that key does nothing"); MOD_MENU("debug", true); rgo(120); DRAWN = {}; MOD_DRAW(); local left = {}; for _, d in DRAWN do table.insert(left, tostring(type(d) == "table" and (d.text or d[1]) or d)) end; check(#DRAWN == 0, "and no debug view, also when it was on, once the message before it is gone: " .. table.concat(left, " | ")); MOD_MENU("debug", false)
 
 shopping({ { 11, 20, 3 } }, { pieces = true, bags = { [60] = { on = PA, at = "back", loot = {}, show = true } } }); hold(true); l1(); hold(false); rgo(400); check(#W.bags[60].loot == 20 and has("% more in their bag"), "what they take goes into their bag, piece by piece: " .. #W.bags[60].loot);
 shopping({ { 11, 6, 3 } }, { pieces = true, bags = { [60] = { on = PA, at = "left", loot = {} } } }); hold(true); l1(); hold(false); rgo(300); check(#W.bags[60].loot == 0 and has("wait for a bag"), "never into a bag of the saved game")
@@ -1227,6 +1349,22 @@ shopping({ { 11, 20, 3 } }, { pieces = true, note = 1025 }); hold(true); l1(); h
 shopping({ { 11, 6, 3 } }, { slow = 60, step = 1 }); hold(true); l1(); hold(false); rgo(20); W.street = true; rgo(30); W.street = false; rgo(200); check(list() == "for11:0 stop come for11:0 stop straight for11:0", "the way there was through the street: next time straight to the place: " .. list())
 shopping({ { 11, 6, 3 }, { 11, 2, 4 } }, { slow = 60 }); hold(true); l1(); hold(false); rgo(20); W.street = true; rgo(30); check(has("they are out of the store") and string.find(list(), "come", 1, true) ~= nil, "out of the store: called back: " .. list()); W.street = false; rgo(100); check(string.find(list(), "for11:1", 1, true) ~= nil, "back in: they go on, another case first: " .. list())
 shopping({ { 11, 6, 3 } }, { slow = 60 }); hold(true); l1(); hold(false); rgo(20); W.street = true; rgo(700); check(has("didn't come back into the store"), "they don't come back: over")
+-- The jeweller 63881D62, seen in game (1.12.117): two cases in the window next to the front door. Their front is the street. "front 2.2 m, back 1.7 m away: the front", and out they went, three times.
+do
+  local function window(list_, o) o.window = o.window or 2.8; o.local_x = 1; o.dist = o.dist or o.window; shopping(list_, o); hold(true); l1(); hold(false) end
+  window({ { 11, 1, 3 } }, { slow = 3 }); rgo(300)
+  check(W.outings == nil and not has("out of the store") and has("from behind") and has("1 emptied, 0 skipped") and list() == "for11:0", "a case in the window: taken from inside the first time, never by the street: " .. list())
+  check(has("the front is on the street") and W.local_x == 1 and W.turns == 2, "why is in the log, and its place is back as it was")
+  window({ { 11, 1, 3 }, { 11, 1, 4 } }, { slow = 3, window = 3 }); rgo(500); check(W.outings == nil and has("2 emptied, 0 skipped"), "as far to the one side as to the other: also from inside: " .. list())
+  window({ { 11, 1, 3 } }, { slow = 3, dist = -12, toward = 3 }); rgo(20); check(W.walk_to == 2, "from far away: they walk to the side in the store first, not to the street: " .. tostring(W.walk_to))
+  window({ { 11, 20, 3 }, { 11, 1, 10 } }, { slow = 6, toward = 9, route = { [11] = 1, [9] = 5 } }); rgo(700); check(W.outings == nil and has("2 emptied, 0 skipped") and has("front and back of case 1: no way/5.0"), "the way by the street is the shorter one: it doesn't count: " .. list())
+  window({ { 11, 1, 3 } }, { fails = { for11 = true } }); rgo(900); check(W.outings == nil and not has("from the front then") and has("0 emptied, 1 skipped"), "nothing comes of it from inside: never tried from the street: " .. list())
+  for _, all in { 5, 0 } do
+    window({ { 11, 1, 3 } }, { slow = 3, blind = all }); rgo(600)
+    check(W.outings == 1 and has("from inside next time") and has("1 emptied, 0 skipped") and string.find(list(), "straight", 1, true) == nil, "the game can't tell the street from the store (" .. all .. "): called back once, then from inside: " .. list())
+  end
+  shopping({ { 11, 1, 3 } }, { slow = 3, local_x = 1, dist = 2.8, blind = 0 }); hold(true); l1(); hold(false); rgo(200); check(W.turns == nil and has("the front") and not has("on the street"), "no floor known on either side: as it was")
+end
 shopping({ { 11, 6, 3 } }, { slow = 60, speed = 0, glass = true, faces = 2 }); hold(true); l1(); hold(false); rgo(100); check(string.find(list(), "for11:0 smash0", 1, true) ~= nil and has("the glass is broken") and has("degrees off") and W.faces == 2 and string.find(list(), "for11:0 for11:0", 1, true) == nil, "standing before whole glass: it breaks, and they are not turned or moved: " .. list())
 shopping({ { 11, 6, 3 } }, { slow = 60, glass = true, out = true }); hold(true); l1(); hold(false); rgo(30); check(string.find(list(), "for11:0 smash0", 1, true) ~= nil and has("the game sends them outside"), "sent to the street side of the glass: it breaks from in here: " .. list())
 shopping({ { 11, 6, 3 }, { 11, 2, 4 } }, { slow = 60, out = true }); hold(true); l1(); hold(false); rgo(60); check(has("the game sends them outside, later") and string.find(list(), "for11:1", 1, true) ~= nil, "no glass left and still sent outside: another one first")
@@ -1237,14 +1375,15 @@ shopping({ { 11, 2, 14 } }, { toward = 14, no_way = true, speed = 0 }); hold(tru
 -- the security of a store: a wall with a door at x = 5, the alarm panel and the recorder behind it. X = this store
 do
   local X, was = nil, {}
+  local DOOR2 = id(207) -- a second one in the same wall, closed and never locked, with X.wall = "two"
   local DOOR, PROPS, GUARD, SHOPPER, THIRD = id(201), { [7] = id(202), [3] = id(203) }, id(204), id(205), id(206)
   local KINDS = { [0x4556828D] = true, [0x61B352B4] = true, [0x0649069F] = true }
   local function N2(name, sig, f) local o = N[name]; was[name] = o and o[2]; N[name] = { if o then o[1] else sig, function(...) if X then return f(...) end; assert(was[name], name); return was[name](...) end } end
   local function did(what) table.insert(sent, what) end
-  local function where(h) if h == PA then return X.x, X.y, 1 + (if X.stairs and X.x > 6 then X.up else 0) elseif h == ME then return X.me or 0, 0, 1 elseif h == DOOR then return 5, -0.5, 0 elseif h == GUARD then return X.guard, 0.5, 0 elseif h == SHOPPER then return X.shop_x or 2, 0, 0 elseif h == THIRD then return X.third or 0, 0, 0 elseif h == PROPS[7] then return 8, 0, (X.up or 0) + (if X.low then 0 else 1.2) elseif h == PROPS[3] then return 8, 2, (X.up or 0) + (if X.low then 0 else 1.2) end; return 0, 0, 0 end
+  local function where(h) if h == PA then return X.x, X.y, 1 + (if X.stairs and X.x > 6 then X.up else 0) elseif h == ME then return X.me or 0, 0, 1 elseif h == DOOR then return 5, -0.5, 0 elseif h == DOOR2 then if X.two then return 5, -4.5, 0 end; return nil elseif h == GUARD then return X.guard, 0.5, 0 elseif h == SHOPPER then return if X.later and not X.drawn_at then 2 else X.shop_x or 2, 0, 0 elseif h == THIRD then return X.third or 0, 0, 0 elseif X.crowd and X.crowd[h] then return X.x - 1, X.y + 1, 0 elseif h == PROPS[7] then return 8, 0, (X.up or 0) + (if X.low then 0 else 1.2) elseif h == PROPS[3] then return 8, 2, (X.up or 0) + (if X.low then 0 else 1.2) end; return 0, 0, 0 end
   local function thing(k) return k == 7 and X.panel or k == 3 and X.tape or nil end
   N2("ENTITY::GET_ENTITY_COORDS", "", where)
-  N2("ENTITY::DOES_ENTITY_EXIST", "", function(h) return h == PA or h == ME or h == DOOR or h == PROPS[7] or h == PROPS[3] or (h == GUARD and X.guard ~= nil) or (h == SHOPPER and X.shopper == true) or (h == THIRD and X.third ~= nil) end)
+  N2("ENTITY::DOES_ENTITY_EXIST", "", function(h) return h == PA or h == ME or h == DOOR or (h == DOOR2 and X.wall == "two") or h == PROPS[7] or h == PROPS[3] or (h == GUARD and X.guard ~= nil) or (h == SHOPPER and X.shopper == true) or (h == THIRD and X.third ~= nil) or (X.crowd ~= nil and X.crowd[h] == true) end)
   N2("ENTITY::IS_ENTITY_DEAD", "", function(h) return h == PA and X.dead == true end)
   N2("SCRIPT::_GET_NEAREST_ROBBERY_SITE", "", function() return SITE end)
   N2("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "", function(s, k) return if k == 7 then (if X.panel then 1 else 0) elseif k == 3 then (if X.tape then 1 else 0) elseif k == 5 then 1 elseif k == 0 then 2 else 0 end)
@@ -1252,34 +1391,35 @@ do
   N2("SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT", "", function(s, k, i, p, e) assert(s == SITE and p == PA and i == 0)
     if e == 0x9C51E8D3 then assert(k == 5); did("unlock"); if not X.stubborn then X.locked = false end elseif e == 0xDB47C986 then assert(k == 7); did("alarm"); if not X.dud then X.panel = 1 end elseif e == 0x1D86007E then assert(k == 3); did("tape"); X.tape = 2 else error("an event nobody knows") end end)
   N2("ENTITY::_GET_ENTITIES_NEAR_POINT", "", function(at, r, set, kind) X.set = {}; local px, py = string.unpack("<ff", at)
-    for _, h in if kind == 3 then { DOOR, PROPS[7], PROPS[3] } else { ME, PA, GUARD, SHOPPER, THIRD } do local x, y = where(h); if x and N["ENTITY::DOES_ENTITY_EXIST"][2](h) and math.sqrt((x - px) ^ 2 + (y - py) ^ 2) <= r then table.insert(X.set, h) end end; return #X.set end)
+    for _, h in if kind == 3 then { DOOR, PROPS[7], PROPS[3], DOOR2 } else { ME, PA, GUARD, SHOPPER, THIRD } do local x, y = where(h); if x and N["ENTITY::DOES_ENTITY_EXIST"][2](h) and math.sqrt((x - px) ^ 2 + (y - py) ^ 2) <= r then table.insert(X.set, h) end end; if kind == 1 then for h in X.crowd or {} do table.insert(X.set, h) end end; return #X.set end)
   N2("ITEMSETS::CREATE_ITEMSET", "", function() X.sets = (X.sets or 0) + 1; return 61 end)
   N2("ITEMSETS::DESTROY_ITEMSET", "", function() X.sets -= 1 end)
   N2("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "", function(i) return 900 + i end)
   N2("MISC::_DOES_ITEM_HAVE_VALID_BASE", "", function() return true end)
   N2("MISC::_GET_ENTITY_FROM_ITEM", "", function(i) return X.set[i - 899] end)
-  N2("OBJECT::_IS_PROP_A_DOOR", "h->b", function(h) return h == DOOR end)
-  N2("OBJECT::_GET_DOOR_FROM_ENTITY", "h->u64", function() return "0x0000000000000D00" end)
-  N2("OBJECT::_IS_LOCKED_DOOR", "u64->b", function() return X.locked == true end)
+  N2("OBJECT::_IS_PROP_A_DOOR", "h->b", function(h) return h == DOOR or h == DOOR2 end)
+  N2("OBJECT::_GET_DOOR_FROM_ENTITY", "h->u64", function(h) return if h == DOOR2 then "0x0000000000000D02" else "0x0000000000000D00" end)
+  N2("OBJECT::_IS_LOCKED_DOOR", "u64->b", function(d) return X.locked == true and not (X.wall == "two" and d == 0xD02) end)
   N2("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", function(d, on, mask, value) assert(on and mask == 1 and value == 0); did("flags"); if not X.bolted then X.locked = false end end)
-  N2("OBJECT::_GET_DOOR_OPEN_RATIO", "u64->f32", function() return X.ratio or 0 end)
-  N2("OBJECT::_SET_DOOR_RATIO_AWAY_FROM_POSITION", "u64,f32,b,v3,i32->", function(d, r, _, from) assert(not X.locked and r == 1); X.pushes = (X.pushes or 0) + 1; if X.relock and X.pushes == 1 then X.locked = true elseif not X.jam then X.ratio, X.shut = r, nil end; did("open"); X.leg_to = { if string.unpack("<f", from) < 5 then 6.1 else 3.9, 0 } end)
+  N2("OBJECT::_GET_DOOR_OPEN_RATIO", "u64->f32", function(d) return if X.wall == "two" and d == 0xD02 then 0 else X.ratio or 0 end)
+  N2("OBJECT::_SET_DOOR_RATIO_AWAY_FROM_POSITION", "u64,f32,b,v3,i32->", function(d, r, _, from) if X.wall == "two" and d == 0xD02 then assert(r == 1); return did("open2") end; assert(not X.locked and r == 1); X.pushes = (X.pushes or 0) + 1; if X.relock and X.pushes == 1 then X.locked = true elseif not X.jam then X.ratio, X.shut = r, nil end; did("open"); X.leg_to = { if string.unpack("<f", from) < 5 then 6.1 else 3.9, 0 } end)
   N2("MISC::GET_MODEL_DIMENSIONS", "u64,buf,buf->", function(m, a, b) buffer.writef32(b, 0, X.wide or 1) end)
   N2("ENTITY::GET_ENTITY_MODEL", "h->u32", function() return 5 end)
-  N2("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", function(h, o) assert(h == DOOR); local along, off = string.unpack("<ff", o); return 5 - off, -0.5 + along, 0 end)
+  N2("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", function(h, o) assert(h == DOOR or h == DOOR2); local along, off = string.unpack("<ff", o); return 5 - off, (if h == DOOR2 then -4.5 else -0.5) + along, 0 end)
   -- a room behind x = 5, with a door in the wall there; the panel hangs at x = 8 on a wall at 8.1
   local function way_to(to) local x, y, z = string.unpack("<fff", to); local floor = if X.up and x > 4.7 then X.up else 0
+    if X.refuse == "first" then X.refuse = string.sub(to, 1, 12) end; if X.refuse == string.sub(to, 1, 12) then return {} end -- a real no about one place, the others are fine
     if X.nowhere and NOW_TICK() < X.nowhere then return {} end
     if math.abs(z - floor) > 0.7 then return {} end
     if X.up and not X.stairs and x > 4.7 then return {} end
     if x > 8.1 and x < 30 then return if X.behind then { { X.x, X.y, 0 }, { x, y, floor } } else {} end
-    if (X.locked or X.shut) and (x > 5) ~= (X.x > 5) then return {} end
+    if (X.locked or X.shut) and not X.round and (x > 5) ~= (X.x > 5) then return {} end
     if X.short and x > 7 then return { { X.x, X.y, 0 }, { X.short, 0, floor } } end
     return { { X.x, X.y, if X.x > 6 then floor else 0 }, { x, y, floor } } end
   local function walk(p, to) assert(p == PA); local x, y = string.unpack("<ff", to); X.to = { x, y }; did(string.format("walk%.0f", x)) end
-  N2("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", "h,buf->", function(p, b) if p == GUARD and X.group == "CIVMALE" then did("sent"); X.guard = buffer.readf32(b, 8); return end; if p == SHOPPER then did("sent"); X.sent_to = buffer.readf32(b, 8); if not X.stays then X.shop_x = X.sent_to end; return end; assert(buffer.len(b) >= 0x78 and buffer.readi32(b, 0x20) == -1 and (buffer.readf32(b, 0x18) == 2 or buffer.readf32(b, 0x18) == 3) and buffer.readf32(b, 0x2C) == 40000 and buffer.readu32(b, 0x70) == 0, "no time: they would be put there"); X.pace = buffer.readf32(b, 0x18); X.follows = (X.follows or 0) + 1; local to = buffer.readstring(b, 8, 12); X.route = { way = way_to(to), at = NOW_TICK() + 6, was = if X.route and X.route.at <= NOW_TICK() then (if #X.route.way > 0 then 3 else 2) else 1 }; if #X.route.way > 0 then walk(p, to) else X.to = nil end end)
+  N2("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", "h,buf->", function(p, b) if p == GUARD and X.group == "CIVMALE" then did("sent"); X.guard = buffer.readf32(b, 8); return end; if p == SHOPPER then did("sent"); X.sent_to = buffer.readf32(b, 8); if not X.stays then X.shop_x = X.sent_to end; return end; assert(buffer.len(b) >= 0x78 and buffer.readi32(b, 0x20) == -1 and (buffer.readf32(b, 0x18) == 2 or buffer.readf32(b, 0x18) == 3) and buffer.readf32(b, 0x2C) == 40000 and buffer.readu32(b, 0x70) == 0, "no time: they would be put there"); X.pace = buffer.readf32(b, 0x18); X.follows = (X.follows or 0) + 1; local to = buffer.readstring(b, 8, 12); if X.mute == "first" then X.mute = to end; local mute = X.mute == to or (X.mute == "room" and string.unpack("<f", to) > 6.5); X.route = { way = if mute then {} else way_to(to), mute = mute, at = NOW_TICK() + 6, was = if X.route and not X.route.mute and X.route.at <= NOW_TICK() then (if #X.route.way > 0 then 3 else 2) else 1 }; if #X.route.way > 0 then walk(p, to) else X.to = nil end end)
   N2("PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", function(h, v) assert(h == PA); X.rate = v end)
-  N2("TASK::GET_NAVMESH_ROUTE_RESULT", "h->i32", function() local w = X.route; return if not w then 0 elseif NOW_TICK() < w.at then w.was elseif #w.way > 0 then 3 else 2 end)
+  N2("TASK::GET_NAVMESH_ROUTE_RESULT", "h->i32", function() local w = X.route; return if not w then 0 elseif w.mute then 1 elseif NOW_TICK() < w.at then w.was elseif #w.way > 0 then 3 else 2 end)
   N2("PATH::_FIND_CLOSEST_NAVMESH_POINT", "v3,f32,i32->v3", function(at, r, f) assert(f == 3 or f == 0); if X.only0 and f == 3 then return 0, 0, 0 end; local x, y, z = string.unpack("<fff", at); if X.nomesh then return 0, 0, 0 end; local floor = if X.up and X.stairs then X.up else 0; if math.abs(z - floor) > r then return 0, 0, 0 end; return math.min(x, 7.5), y, floor end)
   N2("TASK::TASK_GO_STRAIGHT_TO_COORD", "", function(p, a, b) local xy = string.pack("<ff", 0, 0); did("straight"); X.leg = X.leg_to; if X.wait and X.down then X.wait = nil elseif X.leg_to then X.to = X.leg_to end end)
   N2("ENTITY::GET_ENTITY_SPEED", "", function() return if X.to and not X.stuck and not (X.x > 4.5 and X.x < 5 and (X.jam or X.shut)) then 2 else 0 end)
@@ -1303,51 +1443,64 @@ do
   N2("PATH::_NAVMESH_REQUESTED_PATH_WAYPOINTS_FOUND", "", function(id) return #X.asked[id].way > 0 end)
   N2("PATH::_NAVMESH_REQUESTED_PATH_NUM_WAYPOINTS", "", function(id) return #X.asked[id].way end)
   N2("PATH::_NAVMESH_REQUESTED_PATH_WAYPOINT_BY_INDEX", "", function(id, n) return table.unpack(X.asked[id].way[n + 1]) end)
-  N2("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "", function(a, b) local x, _, z = string.unpack("<fff", a); local x2, _, z2 = string.unpack("<fff", b); X.hit = nil
-    if math.abs(x - x2) < 0.001 and z2 < z - 1 then local floor = if X.up and x > 4.7 then X.up else 0; if not X.nofloor and z > floor and z2 < floor then X.hit = { x, 0, if X.well and x < 7.2 then floor - 1.6 else floor } end
-    elseif X.low and z2 < -0.1 then X.hit = { (x + x2) / 2, 0, (z + z2) / 2 } elseif (x > 8.1) ~= (x2 > 8.1) then X.hit = { 8.1, 0, z } elseif X.locked and x < 5 and x2 > 5 then X.hit = { 5, 0, z } elseif X.solid and x < 7.8 and x2 > 7.8 then X.hit = { 7.8, 0, z, PROPS[7] } end; return 5 end)
+  N2("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "", function(a, b) local x, y, z = string.unpack("<fff", a); local x2, y2, z2 = string.unpack("<fff", b); X.hit = nil
+    if X.shelf and X.drawn_at then X.shelf_at = X.shelf_at or { X.x, X.y } end -- something at head height between where they drew the gun and the guard, that the game's own answer doesn't see
+    if X.nook and math.abs(z - z2) < 0.01 and x2 - x > 3 and x > X.nook[1] and x < X.nook[2] then X.hit = { x + 2, y, z }; return 5 end -- a stretch from where the guard can't be seen
+    if X.shelf_at and math.abs(z - z2) < 0.01 and x2 > x and (X.shelf == "long" and x < 19.5 or X.shelf == true and x2 - x > 3 and math.abs(x - X.shelf_at[1]) + math.abs(y - X.shelf_at[2]) < 0.5) then X.hit = { x + math.min(3, (x2 - x) / 2), y, z }; return 5 end
+    if X.wall and (x > 5) ~= (x2 > 5) and not (X.ajar and math.abs(y + (y2 - y) * (5 - x) / (x2 - x)) < 0.5) then X.hit = { 5, 0, z }; return 5 end -- as in the game: the wall is there from both sides
+    if X.thing then X.hit = { 7.8, 0, z, PROPS[7] } elseif X.narrow and math.abs(y - y2) > 0.6 then X.hit = { x, y, z } elseif math.abs(x - x2) < 0.001 and z2 < z - 1 then local floor = if X.up and x > 4.7 then X.up else 0; if not X.nofloor and z > floor and z2 < floor then X.hit = { x, 0, if X.well and x < 7.2 then floor - 1.6 else floor } end
+    elseif X.cover and X.cover[math.floor(z2 * 100 + 0.5)] then X.hit = { (x + x2) / 2, 0, (z + z2) / 2 } elseif X.low and z2 < -0.1 then X.hit = { (x + x2) / 2, 0, (z + z2) / 2 } elseif (x > 8.1) ~= (x2 > 8.1) then X.hit = { 8.1, 0, z } elseif X.locked and x < 5 and x2 > 5 then X.hit = { 5, 0, z } elseif X.solid and x < 7.8 and x2 > 7.8 then X.hit = { 7.8, 0, z, PROPS[7] } end; return 5 end)
   N2("SHAPETEST::GET_SHAPE_TEST_RESULT", "", function(_, h, e, _, what) buffer.writeu8(h, 0, if X.hit then 1 else 0); if X.hit then for i = 1, 3 do buffer.writef32(e, i * 4 - 4, X.hit[i]) end; if X.hit[4] then buffer.writestring(what, 0, X.hit[4]) end end; return 2 end)
   N2("WEAPON::_DISABLE_WEAPON_SELECTION_FOR_PED", "h,b,i32->", function(h, now, n) assert(h == PA and n == 0); X.noguns = true end)
   N2("WEAPON::_ENABLE_WEAPON_SELECTION_FOR_PED", "h,b->", function(h) assert(h == PA); X.noguns = false end)
   N2("WEAPON::GET_CURRENT_PED_WEAPON", "", function(h, b) assert(h == PA); buffer.writeu32(b, 0, X.gun or 0x5595784F); return X.gun ~= nil end)
-  N2("WEAPON::SET_CURRENT_PED_WEAPON", "", function(h, w) assert(h == PA); if w == 0x5595784F then X.gun = nil; did("away") else assert(X.guard and not X.noguns, "no gun without a guard"); X.gun = w; X.drawn_at = NOW_TICK(); did("draw") end end)
+  N2("WEAPON::SET_CURRENT_PED_WEAPON", "", function(h, w) assert(h == PA); if w == 0x5595784F then X.gun = nil; did("away") else assert((X.guard or X.people and X.people[GUARD]) and not X.noguns, "no gun without a guard"); if (X.no_draw or 0) > 0 then X.no_draw -= 1; did("draw"); return end; X.gun = w; X.drawn_at = NOW_TICK(); did("draw") end end)
   N2("WEAPON::GET_BEST_PED_WEAPON", "h,b,b->u32", function() return if X.noguns then 0 else 0xA001 end)
-  N2("WEAPON::IS_PED_ARMED", "", function(h) if h == PA then return X.gun ~= nil end; return h == GUARD and X.armed == true end)
+  N2("WEAPON::IS_PED_ARMED", "", function(h) if h == PA then return X.gun ~= nil end; return h == GUARD and X.armed == true or h == SHOPPER and X.armed2 == true end)
   N2("PED::IS_PED_HUMAN", "h->b", function() return true end)
   N2("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", function(h) return h == GUARD and (X.group or "SECURITY_GUARD") or (h == SHOPPER and X.two or h == THIRD) and "SECURITY_GUARD" or "CIVMALE" end)
   N2("PED::_GET_PED_ROLE", "h->u32", function() return 0 end)
   N2("PED::IS_PED_INCAPACITATED", "h->b", function(h) return h == GUARD and X.down == true end)
   N2("PED::IS_PED_FATALLY_INJURED", "h->b", function() return false end)
-  N2("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", function(h, on) assert(h == GUARD); X.safe = on end)
+  N2("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", function(h, on) assert(h == GUARD); X.safe = on; X.nobody = X.nobody or on end); N2("ENTITY::SET_ENTITY_ONLY_DAMAGED_BY_PLAYER", "h,b->", function(h, on) assert(h == GUARD); X.safe = on; X.shielded = X.shielded or on end)
+  N2("ENTITY::GET_ENTITY_HEALTH", "h->i32", function(h) assert(h == GUARD); return 200 - 30 * (X.landed or 0) end); N2("PED::GET_PED_LAST_DAMAGE_BONE", "h,buf->b", function(h, b) assert(h == GUARD); buffer.writei32(b, 0, 55120); return true end)
   local PARTS = { [55120] = { "knee", 0.1, -0.45 }, [43312] = { "knee", -0.1, -0.45 }, [45454] = { "foot", 0.1, -0.9 }, [33646] = { "foot", -0.1, -0.9 }, [34606] = { "hand", 0.3, 0 }, [22798] = { "hand", -0.3, 0 }, [53675] = { "elbow", 0.3, 0.25 }, [54187] = { "elbow", -0.3, 0.25 } }
   local function shot_at(what) X.shot_back = N["ENTITY::GET_ENTITY_HEADING"][2](PA) > 0; X.aimed = what; did("shoot"); X.fired_at = X.fired_at or NOW_TICK(); X.orders = (X.orders or 0) + 1; if not X.no_shot then X.shots = NOW_TICK() + 6 end end
   local function part_at(v) local x, y, z = string.unpack("<fff", v); for _, part in PARTS do if math.abs(x - X.guard) < 0.01 and math.abs(y - 0.5 - part[2]) < 0.01 and math.abs(z - part[3]) < 0.01 then return part[1] end end; return string.format("%.2f %.2f %.2f", x - X.guard, y - 0.5, z) end
-  N2("TASK::TASK_SHOOT_WITH_WEAPON", "h,buf->", function(p, b) assert(p == PA and X.gun and X.safe, "the guard can't die of it"); if buffer.readu32(b, 0) == 0 then assert(buffer.readstring(b, 4, 16) == GUARD); did("aim") else local at_body = buffer.readstring(b, 4, 16) == GUARD; assert((at_body or buffer.readstring(b, 4, 16) == string.rep("\0", 16)) and buffer.readu32(b, 0x44) == 0xC6EE6B4C, "how to fire"); X.aimed = if at_body then "body" else part_at(buffer.readstring(b, 0x30, 12)); did("shoot"); X.fired_at = NOW_TICK(); if not X.no_shot then X.shots = NOW_TICK() + 6 end end end)
-  N2("PED::_IS_PED_INTIMIDATED", "h->b", function(h) return h == GUARD and X.quits == true end); N2("PED::IS_PED_FLEEING", "h->b", function() return false end); N2("TASK::IS_PED_CUFFED", "h->b", function() return false end)
+  N2("TASK::TASK_SHOOT_WITH_WEAPON", "h,buf->", function(p, b) assert(p == PA and X.gun); if buffer.readu32(b, 0) == 0 then assert(buffer.readstring(b, 4, 16) == GUARD); did("aim") else assert(X.wounds and not X.safe, "aimed shots really hurt, and they go down by it"); local at_body = buffer.readstring(b, 4, 16) == GUARD; assert((at_body or buffer.readstring(b, 4, 16) == string.rep("\0", 16)) and buffer.readu32(b, 0x44) == 0xC6EE6B4C, "how to fire"); X.aimed = if at_body then "body" else part_at(buffer.readstring(b, 0x30, 12)); did("shoot"); X.fired_at = NOW_TICK(); if not X.no_shot then X.shots = NOW_TICK() + 6 end end end)
+  N2("PED::_IS_PED_INTIMIDATED", "h->b", function(h) return h == GUARD and X.quits == true end); N2("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX", "h,i32->h", function(h, n) assert(h == PA and n == 0); return if X.gun and not X.no_model then GUARD else string.rep("\0", 16) end); N2("ENTITY::IS_ENTITY_VISIBLE", "h->b", function() return true end); N2("PED::IS_PED_FLEEING", "h->b", function(h) return X.runs == h or h == GUARD and X.runs == true end); N2("TASK::IS_PED_CUFFED", "h->b", function() return false end)
   N2("PED::_IS_PED_AIMING", "h->b", function(h) assert(h == PA); return X.gun ~= nil and not X.not_aiming end)
   N2("PED::TIME_SINCE_PED_LAST_SHOT", "h->f32", function(h) assert(h == PA); return if X.shots and NOW_TICK() >= X.shots then (NOW_TICK() - X.shots) / 30 else 500 end)
-  N2("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", function(p, g, ms, how) assert(p == PA and g == GUARD and X.gun and X.safe and how == 0 and not X.quits); X.aimed = "body"; did("shoot"); X.fired_at = X.fired_at or NOW_TICK(); if not X.no_shot then X.shots = NOW_TICK() + 6 end end)
+  N2("TASK::_TASK_FORCE_SHOOT_AT_ENTITY_WHILE_AIMING", "h,h,i32,u32,b->", function(p, g, ms, how) assert(p == PA and g == GUARD and X.gun and X.safe and how == 0 and X.runs ~= true); X.aimed = "body"; did("shoot"); X.fired_at = X.fired_at or NOW_TICK(); if not X.no_shot then X.shots = NOW_TICK() + 6 end end)
   N2("PED::GET_PED_BONE_COORDS", "h,i32,v3->v3", function(h, bone) assert(h == GUARD); local part = PARTS[bone]; if not part or X.no_bones then return 0, 0, 0 end; return X.guard, 0.5 + part[2], part[3] end)
-  N2("TASK::_TASK_FORCE_SHOOT_AT_COORD_WHILE_AIMING", "h,v3,i32,u32,b->", function(p, v, ms, how) assert(p == PA and X.gun and X.safe and how == 0 and not X.quits); shot_at(part_at(v)) end)
+  N2("TASK::_TASK_FORCE_SHOOT_AT_COORD_WHILE_AIMING", "h,v3,i32,u32,b->", function(p, v, ms, how) assert(p == PA and X.gun and X.wounds and not X.safe and how == 0 and X.runs ~= true); shot_at(part_at(v)) end)
   N2("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3", function() return X.me or 0, 0, 1.6 end); N2("CAMERA::GET_FINAL_RENDERED_CAM_ROT", "i32->v3", function() return 0, 0, math.rad(X.yaw or -90) end); N2("GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD", "v3,buf,buf->b", function(w, x, y) local _, _, z = string.unpack("<fff", w); buffer.writef32(x, 0, 0.5); buffer.writef32(y, 0, if X.focus ~= nil then 0.5 - z / 20 else 0.5); return (X.yaw or -90) == -90 end)
-  N2("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", function(h, which) assert(h == ME and (which == 0 or which == 1)); return X.focus == true and which == 0 end)
+  N2("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", function(h, which) assert(h == ME and (which == 0 or which == 1)); return X.focus == true and which == 1 end) -- 1 is focus mode, seen in the 1.12.61 log
+  -- Focus mode's own list of who it leaves alone (X.plain), and the colour somebody has now (X.blue). Flag 844 only took off the fade
+  -- through walls (seen in game: still blue), so nobody may get it any more.
   local function no_blue(h) return h == GUARD or h == SHOPPER or h == THIRD end
-  N2("PED::GET_PED_CONFIG_FLAG", "", function(h, f) if no_blue(h) then assert(f == 844); return X.plain ~= nil and X.plain[h] == true end; return was["PED::GET_PED_CONFIG_FLAG"](h, f) end)
-  N2("PED::SET_PED_CONFIG_FLAG", "", function(h, f, v) if no_blue(h) then assert(f == 844); X.plain = X.plain or {}; X.plain[h] = v; return end; return was["PED::SET_PED_CONFIG_FLAG"](h, f, v) end)
+  N2("PED::GET_PED_CONFIG_FLAG", "", function(h, f) assert(not (no_blue(h) and f == 844), "844 doesn't take the blue away"); return was["PED::GET_PED_CONFIG_FLAG"](h, f) end)
+  N2("PED::SET_PED_CONFIG_FLAG", "", function(h, f, v) assert(not (no_blue(h) and f == 844), "844 doesn't take the blue away"); return was["PED::SET_PED_CONFIG_FLAG"](h, f, v) end)
+  N2("ENTITY::_PREVENT_ENTITY_INTERACTION", "h,b->", function(h, on) assert(no_blue(h)); X.plain = X.plain or {}; X.plain[h] = on end)
+  N2("GRAPHICS::_REMOVE_ENTITY_FROM_ENTITY_MASK", "h->", function(h) assert(no_blue(h) and X.plain and X.plain[h], "first on the list, then the colour off"); X.blue = X.blue or {}; X.blue[h] = 0; if X.pink then X.pink[h] = nil end; X.wiped = (X.wiped or 0) + 1 end)
+  N2("GRAPHICS::_ADD_ENTITY_TO_ENTITY_MASK_WITH_INTENSITY", "h,i32,f32->", function(h, channel, much) assert(no_blue(h) and channel == 5 and much > 0.4 and much < 0.95, "the spare channel, about as strong as the blue (0.75), not full on"); X.blue = X.blue or {}; X.blue[h] = 0; X.pink = X.pink or {}; X.pink[h] = much end)
   N2("INTERIOR::GET_ROOM_KEY_FROM_ENTITY", "h->u32", function(h) return if h == GUARD and X.other_room then 22 else 11 end)
   N2("ENTITY::GET_ENTITY_HEADING", "", function(h) assert(h == PA); local aims = 0; for _, one in sent do if one == "aim" then aims += 1 end end; return if X.back and aims < 2 then math.pi / 2 else -math.pi / 2 end)
-  N2("GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY", "h,b,v3->", function(h, on, v) assert(h == GUARD or h == SHOPPER or h == THIRD); local r, g, b = string.unpack("<fff", v); assert(not on or (r > g * 2 and b > g), "pink"); X.lit = X.lit or {}; X.lit[h] = on; if h == GUARD then X.glow = on end; X.glows = (X.glows or 0) + 1 end)
+  N2("GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY", "h,b,v3->", function(h, on, v) assert(h == GUARD or h == SHOPPER or h == THIRD); local r, g, b = string.unpack("<fff", v); assert(not on or (r > g * 2 and b > g), "pink"); X.lit = X.lit or {}; X.lit[h] = on; X.lit_last = h; if h == GUARD then X.glow = on end; X.glows = (X.glows or 0) + 1 end)
   N2("PED::REGISTER_TARGET", "h,h,b->", function(p, g) assert(p == PA and g == GUARD) end)
   N2("TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", function(p, g, a, b, c, d) assert(p == PA and g == GUARD and X.safe and a == 0 and b == 0 and c == -1 and d == 0); did("fight"); if X.no_shot ~= 2 then X.shots = NOW_TICK() + 6 end end)
-  N2("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,i32,i32->b", function(p, g) assert(p == PA and g == GUARD); return not X.blocked_los end)
+  N2("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,i32,i32->b", function(p, g) assert(p == PA and g == GUARD); if X.blocked_los then X.unseen = X.unseen or X.follows or 0; if X.clears and (X.follows or 0) > X.unseen then X.blocked_los = nil end end; return not X.blocked_los end)
   N2("ENTITY::IS_ENTITY_ON_SCREEN", "h->b", function() return X.watched == true end)
   N2("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", function(h) assert(h == SHOPPER); did("put"); X.shop_x = -3 end)
+  -- the game's own list of bullets that hit someone lasts one frame; the first X.misses shots of your partner hit something else
+  N2("MISC::_GET_NUMBER_OF_BULLETS_IMPACTED_ENTITY", "h,b,b->i32", function(h, yours, direct) assert(h == GUARD and direct); if X.you_shoot then return 1 end; if yours or not X.shots or NOW_TICK() ~= X.shots then return 0 end; if X.fell_at ~= X.shots then X.fell_at = X.shots; X.fell = (X.fell or 0) + 1; if X.fell > (X.misses or 0) then X.landed = (X.landed or 0) + 1; if X.landed >= (X.need or 1) and X.wounds and not X.safe then X.down = true; did("wound") end end end; return if X.fell > (X.misses or 0) then 1 else 0 end)
+  N2("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", function() return X.car == true end)
   N2("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", "h,h,b,b->b", function(h, by) assert(h == GUARD and (by == ME or by == PA)); if by == PA then return X.hits == true end; return X.you_hit == true end)
   N2("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS", "v3,v3,i32,b,u32,h,b,f32,b->", function(a, b, hurt, _, gun, by) assert(X.safe and gun == 0xA001 and by == PA and string.unpack("<f", b, 9) < -0.4, "at the leg, of someone who can't be hurt"); did("bullet") end)
   N2("PED::IS_PED_SHOOTING", "h->b", function() return X.shots ~= nil and NOW_TICK() >= X.shots end)
-  N2("PED::SET_PED_DIES_WHEN_INJURED", "h,b->", function(h, on) assert(h == GUARD and on == false) end)
+  N2("PED::SET_PED_DIES_WHEN_INJURED", "h,b->", function(h, on) assert(h == GUARD and on == false); X.wounds = true end)
   N2("PED::SET_PED_CAN_BE_INCAPACITATED", "h,b->", function(h, on) assert(h == GUARD and on) end)
-  N2("PED::_FORCE_AI_INCAPACITATION", "h->b", function(h) assert(h == GUARD and X.safe == false); X.down = true; did("wound"); return true end)
+  N2("PED::_FORCE_AI_INCAPACITATION", "h->b", function() error("nobody is made to fall: only bullets do that") end)
   N2("PED::_SET_DOWNED_DURATION", "h,f32->", function() end)
   N2("PED::_SET_PED_BLEEDOUT_TIME", "h,f32->", function() end)
   N2("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", function(h, on) if h == SHOPPER or (h == GUARD and X.group == "CIVMALE") then X.shop_deaf = on; return end; assert(h == PA); X.deaf = on end)
@@ -1355,6 +1508,14 @@ do
   local mem, runs = PROMPT_MEMORY, GRAB_RUN
   local function addr(v) return string.format("0x%016X", v) end
   PROMPT_MEMORY = function(a, size) if X then local b = buffer.create(size)
+      if X.hands and a >= 0x750000000 and a < 0x750300000 and a % 0x100000 == 0x9C then assert(W.lock == 1); buffer.writeu32(b, 0, 0x9C0 + (a - 0x750000000) // 0x100000); return b end -- their number, their tasks: X.hands[who] is where hands up is to be seen
+      if X.hands and a >= 0x751000000 and a < 0x751300000 then assert(W.lock == 1); local k, off = (a - 0x751000000) // 0x100000, a % 0x100000; local h = ({ GUARD, SHOPPER, THIRD })[k + 1]
+        if off == 0x650 then ptr(b, 0, addr(0x752000000 + k * 0x100000)) elseif off == 0x3B8 then buffer.writeu32(b, 0, 2) elseif off == 0x350 then buffer.writeu32(b, 0, 0x2F0004) elseif off == 0x354 then buffer.writeu32(b, 0, if X.hands[h] == "list" then 4 elseif X.hands[h] == "floor" then 0x650004 else 0x300004) else return nil end; return b end
+      if a >= 0x750000000 and a < 0x750300000 then local h = ({ GUARD, SHOPPER, THIRD })[(a - 0x750000000) // 0x100000 + 1]; local base = a - a % 0x100000; local off = a - base
+        if off == 0x28 then ptr(b, 0, string.format("0x%016X", base + 0x1000)) elseif off == 0x101C then buffer.writeu32(b, 0, 2) elseif off == 0x1020 then ptr(b, 0, string.format("0x%016X", base + 0x2000))
+        elseif off == 0x2000 then ptr(b, 0, string.format("0x%016X", base + 0x3000)) elseif off == 0x2008 then ptr(b, 0, string.format("0x%016X", base + 0x4000)) elseif off == 0x3010 then buffer.writeu32(b, 0, 4) elseif off == 0x4010 then buffer.writeu32(b, 0, 9)
+        elseif off == 0x4030 then buffer.writeu32(b, 0, X.blue and X.blue[h] or 0) elseif off == 0x4020 then buffer.writeu32(b, 0, 0x770000 + math.floor((X.pink and X.pink[h] or 0) * 255) * 256) else return nil end; return b end
+      if a == BASE + 0x9AAE570 then ptr(b, 0, "0x0000000760000000"); return b elseif a >= 0x760000000 and a < 0x760010000 then buffer.writeu32(b, 0, 1); return b end
       for k, at in { [7] = 0x730000000, [3] = 0x731000000 } do
         if a == at then ptr(b, 0, addr(BASE + (if k == 7 then 0x637C050 else 0x637E340))); return b elseif a == at + (if k == 7 then 0xD0 else 0xDC) then buffer.writeu32(b, 0, thing(k)); return b
         elseif a == at + 0x18 then ptr(b, 0, addr(at + 0x1000)); return b elseif a == at + 0x1000 then ptr(b, 0, addr(0x732000000)); return b elseif a == at + 0x2000 then ptr(b, 0, addr(at + 0x3000)); return b
@@ -1367,7 +1528,11 @@ do
       elseif a >= 0x741040190 and a < 0x7410401A0 then buffer.writeu32(b, 0, if a == 0x741040198 then 0xD1C70002 else 0xD1C70008); return b end
       if a == 0x732000018 then ptr(b, 0, addr(BASE + 0x777)); return b end
       end; return mem(a, size) end
-  GRAB_RUN = function(at, a, b, list, c) if X then if at == 0x526E340 then return 0 end; if at == 0x17AC740 then assert(W.lock == 1 and thing(b)); return if b == 7 then 0x730000000 else 0x731000000 elseif at == 0x777 then assert(W.lock == 1 and thing(if a == 0x730001000 then 7 else 3) == b); return a + 0x1000 end end; return runs(at, a, b, list, c) end
+  GRAB_RUN = function(at, a, b, list, c) if X then if at == 0x25D40F0 then local r, g, l = c // 2^40, c // 2^20 % 2^20, c % 2^20; assert(a == 0x760000000 and b == 7 and r > 900 and g < 30 and l > 400 and r > l, "a pure pink, in the slot of channel 5"); X.slot = NOW_TICK(); return 0 end
+    if X.hands and at == 0x526E340 then return if WHO_ASKED == GUARD then 0x750000000 elseif WHO_ASKED == SHOPPER then 0x750100000 elseif WHO_ASKED == THIRD then 0x750200000 else 0 end
+    if X.hands and at == 0x4DA10F0 then assert(W.lock == 1); return if a >= 0x9C0 and a <= 0x9C2 then 0x751000000 + (a - 0x9C0) * 0x100000 else 0 end
+    if X.hands and at == 0x4F3EA40 and a >= 0x752000000 and a < 0x752300000 then assert(W.lock == 1); return if b == 0 and X.hands[({ GUARD, SHOPPER, THIRD })[(a - 0x752000000) // 0x100000 + 1]] == "task" then 0x753000000 else 0 end
+    if at == 0x526E340 then return if X.lit_last == GUARD then 0x750000000 elseif X.lit_last == SHOPPER then 0x750100000 elseif X.lit_last == THIRD then 0x750200000 else 0 end; if at == 0x2800D50 then local h = ({ [0x750000000] = GUARD, [0x750100000] = SHOPPER, [0x750200000] = THIRD })[a]; assert(h and W.lock == 1, "the list is read under the lock"); return if X.plain and X.plain[h] then 1 else 0 end; if at == 0x17AC740 and a == 0 then assert(W.lock == 1); return if WHOSE == PROPS[7] and thing(7) then 0x730000000 elseif WHOSE == PROPS[3] and thing(3) then 0x731000000 else 0 end; if at == 0x17AC740 then assert(W.lock == 1 and thing(b)); return if b == 7 then 0x730000000 else 0x731000000 elseif at == 0x777 then assert(W.lock == 1 and thing(if a == 0x730001000 then 7 else 3) == b); return a + 0x1000 end end; return runs(at, a, b, list, c) end
 
   local function go(n) for _ = 1, n do
     if X.to and not X.stuck then local dx, dy = X.to[1] - X.x, X.to[2] - X.y; local l = math.sqrt(dx * dx + dy * dy); local s = math.min(l, 2.5 / 30); local x = if l > 0.01 then X.x + dx / l * s else X.x
@@ -1375,11 +1540,37 @@ do
     run(1 / 30) end end
   N2("ENTITY::SET_ENTITY_NO_COLLISION_ENTITY", "h,h,b->", function(a, b, on) assert(on == false and (a == PA or b == PA) and a ~= ME and b ~= ME); X.freed = (X.freed or 0) + 1 end)
   N2("ENTITY::_REMOVE_ALL_NO_COLLISION_ENTITIES", "h->", function(h) assert(h == PA); X.freed = nil; X.back = true end)
-  local function store_with(o) L1, G, R2_ROW = nil, nil, nil; X = nil; seat({ newid = true, bags = {} }); X = { x = 0, y = 0, panel = 0, tape = 0, locked = true }; for k, v in o or {} do X[k] = v end; MOD_MENU("rob", false); MOD_MENU("seat", false); MOD_MENU("secure", true); go(10) end
+  local function store_with(o) L1, G, R2_ROW = nil, nil, nil; X = nil; seat({ newid = true, bags = {} }); X = { x = 0, y = 0, panel = 0, tape = 0, locked = true, safe = false }; for k, v in o or {} do X[k] = v end; MOD_MENU("rob", false); MOD_MENU("seat", false); MOD_MENU("secure", true); go(10) end
   local function menu(on) W.buttons.DPAD_RIGHT = on or nil; go(5); if on ~= (W.fx == true) then GAME_MENU(on) end; W.fx = on or nil; go(5) end
   local function r3() crims(go, "CIRCLE") end
   local function order(n) menu(true); r3(); menu(false); go(n) end
 
+  do -- the page of the security order, behind its switch: you say which part
+    local ALL = { "ALARM AND TAPE", "DISABLE THE ALARM", "TAKE THE TAPE", "TAKE OUT THE GUARDS" }
+    local function there() local s = {}; for _, words in ALL do if AVAILABLE({ words }) then table.insert(s, words) end end; return table.concat(s, ", ") end
+    local function first() return AVAILABLE({ "DISABLE SECURITY...", "DISABLE SECURITY", "DISABLE THE ALARM", "TAKE THE TAPE", "TAKE OUT THE GUARDS", "LEAVE THE GUARDS", "LEAVE THE SECURITY" }) end
+    local function paged(o) store_with(o); MOD_MENU("secure_page", true); go(5) end
+    local function press(button) W.buttons[button] = true; if button == "CROSS" then W.buttons.A = true end; go(4); W.buttons[button] = nil; W.buttons.A = nil; go(2) end
+    local function pick(button, n) menu(true); r3(); go(8); press(button); menu(false); go(n) end
+    store_with({ locked = false }); menu(true); check(first() == "DISABLE SECURITY", "security page switched off: the order as it was"); r3(); go(8); check(there() == "" and X.deaf, "and no page, they go at once"); menu(false)
+    paged({ locked = false }); menu(true); check(first() == "DISABLE SECURITY...", "switched on, an alarm and a tape: the row opens a page: " .. tostring(first())); r3(); go(8)
+    check(there() == "DISABLE THE ALARM, TAKE THE TAPE" and not X.deaf and list() == "", "the page has what the store has, and nobody goes yet: " .. there()); check(OURS() == 2, "two rows of ours on it, none for both: " .. OURS() .. " " .. MOD_ROWS())
+    menu(false); go(60); check(there() == "" and OURS() == 0 and not X.deaf and list() == "", "the menu closed without a choice: nothing is left, nobody goes")
+    menu(true); check(first() == "DISABLE SECURITY...", "and the order is there again"); menu(false)
+    paged({ locked = false }); pick("TRIANGLE", 900); check(X.panel == 1 and X.tape == 0 and has("secure: over") and has("Alarm off") and not string.find(list(), "tape", 1, true), "only the alarm: then it is over, the tape stays: " .. list()); check(OURS() == 0 and X.deaf == false, "and nothing is left behind")
+    menu(true); check(first() == "TAKE THE TAPE", "after that only the tape is left: one order, no page: " .. tostring(first())); r3(); menu(false); go(900); check(X.tape == 2, "and it goes at once: " .. list())
+    paged({ locked = false }); pick("CROSS", 900); check(X.panel == 0 and X.tape == 2 and has("secure: over") and not string.find(list(), "alarm", 1, true) and not has("seat: ordered"), "only the tape: the alarm stays on, and nobody is sent to a car: " .. list())
+    paged({ locked = false }); menu(true); r3(); go(8); press("CIRCLE"); check(OURS() == 2 and not X.deaf, "Circle chooses nothing on this page, he doesn't want one for both"); menu(false); go(30); check(list() == "" and X.panel == 0 and X.tape == 0, "and nobody goes: " .. list())
+    paged({ guard = 17 }); X.x = 14; menu(true); r3(); go(8); check(there() == "DISABLE THE ALARM, TAKE THE TAPE, TAKE OUT THE GUARDS", "a guard in the room: a third row: " .. there()); press("SQUARE"); menu(false); go(5); menu(true); check(first() == "LEAVE THE GUARDS", "chosen: the same row stops it, no page: " .. tostring(first())); menu(false)
+    go(900); check(X.down and X.panel == 0 and X.tape == 0 and has("secure: over"), "only the guards: the alarm and the tape stay as they are: " .. list())
+    paged({ guard = 17, tape = false }); X.x = 14; menu(true); r3(); go(8); check(there() == "DISABLE THE ALARM, TAKE OUT THE GUARDS", "an alarm and a guard: those two: " .. there()); menu(false)
+    paged({ tape = false }); menu(true); check(first() == "DISABLE THE ALARM", "one thing in the store: one order, no page"); r3(); menu(false); go(20); check(X.deaf, "and they go at once")
+    paged({ locked = false }); menu(true); W.buttons.RT = true; go(2); W.buttons.RT = nil; go(6); W.buttons.CIRCLE = true; go(40); check(there() ~= "" and OURS() == 2 and not X.deaf, "Circle still held: the page is there, and the same press chooses nothing"); W.buttons.CIRCLE = nil; go(8); check(OURS() == 2 and not X.deaf, "let go: still there"); menu(false)
+    paged({ locked = false }); MOD_MENU("rob", true); go(5); pick("TRIANGLE", 600); check(X.panel == 1 and X.tape == 0 and not has("rob: ordered"), "with the other orders on: Triangle on this page isn't an order to rob: " .. list())
+    paged({ locked = false }); menu(true); r3(); go(8); MOD_MENU("seat", true); go(2); press("CROSS"); menu(false); go(600); check(X.tape == 2 and X.panel == 0 and not has("seat: ordered"), "and Cross isn't an order for the passenger seat: " .. list()); MOD_MENU("seat", false)
+    paged({ locked = false }); W.fp = true; go(3); menu(true); W.buttons.RT = true; go(2); W.buttons.RT = nil; go(8); for _, kind in { 0xC11A5A52, 0x8EF9F631, 0x0E235304, 0x2FE1502C } do FORGET(kind) end; MADE_AT = {}; W.buttons.B = true; W.buttons.CIRCLE = true; go(2); W.buttons.B = nil; W.buttons.CIRCLE = nil; go(8); local many = #MADE_AT; check(many >= 2 and OURS() == many, `first person: the page of what to disable is open: {many}`); PLACED_ROWS("first person, the page of what to disable", many, { 2, -0.6, 1.822 }); menu(false); W.fp = nil; go(5) -- the camera here looks along x and its screen can't be asked: 2 m ahead, 60 cm right, 22 cm up
+    paged({ locked = false }); menu(true); r3(); go(8); MOD_MENU("secure", false); go(5); check(there() == "" and OURS() == 0, "switched off while the page is open: gone"); menu(false); MOD_MENU("secure_page", false)
+  end
   store_with(); check(ROB_ROW() == nil, "security: no row without the menu"); menu(true); check(ROB_ROW() == "DISABLE SECURITY", "in the menu: the order"); r3(); check(ROB_ROW() == nil and X.deaf, "Circle on the page takes it"); menu(false); go(900)
   check(list() == "walk4 clear snapgun unlock clear open straight walk8 clear press alarm walk8 clear pull tape clear", "door, five seconds of snap gun, alarm, tape: " .. list()); check(has("secure: over") and has("Alarm off and camera footage gone") and X.sets == 0 and X.paths == 0 and X.deaf == false, "over, and nothing is left behind")
   do
@@ -1392,20 +1583,157 @@ do
     store_with(); menu(true); crims(go, "SQUARE"); menu(false); go(100); check(list() == "" and has("the lock takes only explosives") and not has("one door ordered") and X.locked, "also not when you ask for it: " .. list())
     DOOR_FLAGS = 0x1000001; store_with(); menu(true); crims(go, "SQUARE"); menu(false); go(100); check(list() == "" and has("the lock takes nothing they have") and not has("one door ordered"), "a vault: no lock to pick, not theirs: " .. list())
     store_with(); order(900); check(not string.find(list(), "snapgun", 1, true) and X.locked, "also not on their way to the alarm: " .. list())
+    do -- "Stop at a locked door": the order ends there, and a door is its own order
+      DOOR_FLAGS, DOOR_SORT = 0x1001CC3, 1
+      local function stops(o) store_with(o); MOD_MENU("locked_stops", true); go(5) end
+      local function untouched() return X.locked and X.panel == 0 and X.tape == 0 and not string.find(list(), "snapgun", 1, true) and not string.find(list(), "walk4", 1, true) end
+      stops({ wall = true }); order(900); check(untouched() and has("3.0 m from it shuts it in, snap gun") and has("The security is behind a locked door"), "seen with rays: that door shuts them both in, one message: " .. list())
+      stops(); order(900); check(untouched() and has("secure: over") and X.deaf == false, "the alarm behind a lock to pick: dropped, and they never walk to that door: " .. list()); check(has("The alarm is behind a locked door"), "and you are told why")
+      menu(true); crims(go, "SQUARE"); menu(false); go(600); check(not X.locked and X.panel == 0 and has("the door is unlocked"), "your own order for that door still opens it: " .. list()); order(900); check(X.panel == 1 and X.tape == 2, "and then the same order works: " .. list())
+      DOOR_FLAGS = 0x1000101; stops(); order(900); check(untouched() and has("secure: over") and has("The alarm is behind a door for explosives"), "a door for explosives: the same, with its own words: " .. list())
+      DOOR_FLAGS = 0x1001CC3; stops({ mute = "room", wall = true }); order(900); check(untouched() and has("secure: over") and has("behind a locked door"), "the game says neither yes nor no about the places behind it, as in his store: dropped too: " .. list())
+      local function still() return not string.find(list(), "walk", 1, true) and X.x == 0 end
+      stops({ wall = true }); go(600); order(40); check(still() and untouched() and has("secure: dropped") and has("known already"), "looked at on your way there: dropped within a second or so, not a step: " .. list())
+      stops({ wall = true }); order(400); check(still() and untouched() and has("secure: dropped") and has("secure: over"), "not known yet: asked while they stand still: " .. list())
+      stops({ wall = true, ajar = true }); order(400); check(still() and untouched() and has("shuts it in"), "locked and standing ajar, seen through the gap: still shut in, not a step: " .. list())
+      stops({ wall = true, guard = 3 }); order(400); check(still() and untouched() and not has("about to shoot") and not X.fired_at and not X.drawn_at and has("secure: over"), "a guard before that locked door: dropped, no gun out: " .. list())
+      stops({ wall = true, round = true }); order(60); check(not has("is behind a") and string.find(list(), "walk", 1, true), "the game does know a way round: not dropped: " .. list())
+      stops({ locked = false, guard = 3 }); order(400); check(has("about to shoot a guard"), "no lock: a guard on the way is still taken out: " .. list())
+      stops({ locked = false }); order(900); check(X.panel == 1 and X.tape == 2 and not has("is behind a"), "no lock: straight there: " .. list())
+      stops({ locked = false, shut = true, wall = true }); order(900); check(X.panel == 1 and X.tape == 2 and not has("is behind a"), "only closed: opened, as before: " .. list())
+      stops({ two = true, wall = "two" }); order(200); check(has("to a closed door") and not has("is behind a"), "another door there that is only closed: that way, not dropped: " .. list())
+      stops({ x = 7, wall = true }); order(600); check(X.panel == 1 and X.tape == 2 and X.locked, "in that room already: the lock doesn't matter: " .. list())
+      MOD_MENU("locked_stops", false); store_with(); order(900); check(X.panel == 1 and string.find(list(), "snapgun", 1, true), "switched off: they pick it on the way, as before: " .. list())
+    end
     DOOR_FLAGS, DOOR_SORT = nil, nil
     PROMPT_MEMORY = before
   end
+  ;(function() -- a real store, saved in the game with "Save store layouts": its walls, doors and floor, and his orders played again in it
+    local function rows(text) local l = {}; for one in string.gmatch(text, "%S+") do local r = {}; for v in string.gmatch(one, "[^,]+") do table.insert(r, tonumber(v)) end; table.insert(l, r) end; return l end
+    local R, T, now = nil, {}, nil -- the store; what was there before; the door whose flags are read
+    local function P(name, sig, f) local o = N[name]; T[name] = o or false; N[name] = { if o then o[1] else sig, function(...) if X and R then return f(...) end; assert(o, name); return o[2](...) end } end
+    local function load(name)
+      local s = STORES[name]; local r = { zero = s.zero, step = s.step, cells = {}, at = {}, shut = {}, doors = {}, walls = rows(s.walls), things = rows(s.things) }
+      for i, c in rows(s.cells) do local key = c[1] * 1000 + c[2]; r.cells[i] = { x = s.zero[1] + c[1] * s.step, y = s.zero[2] + c[2] * s.step, z = c[3], gx = c[1], gy = c[2] }; r.at[key] = r.at[key] or {}; table.insert(r.at[key], i) end
+      for _, e in rows(s.shut) do r.shut[string.format("%d,%d,%d,%d", e[1], e[2], e[3], e[4])] = true end
+      for i, d in rows(s.doors) do -- along: to its lock; out: to its first side
+        local wide, garage = d[15], d[14] > 1.8; local nx, ny = (d[5] - d[2]) / 1.1, (d[6] - d[3]) / 1.1; local ax, ay = ny, -nx; if not garage and (d[11] - d[2]) * ax * wide + (d[12] - d[3]) * ay * wide < 0 then ax, ay = -ax, -ay end
+        local half = if garage then 0 else wide / 2
+        r.doors[i] = { h = id(245 + i), id = 0xE00 + i, x = d[2] - ax * half, y = d[3] - ay * half, z = d[4], mx = d[2], my = d[3], ax = ax, ay = ay, nx = nx, ny = ny, low = if garage then -d[14] / 2 else math.min(wide, 0), high = if garage then d[14] / 2 else math.max(wide, 0), half = d[14] / 2, locked = d[16] == 1, open = d[17], flags = if d[19] == 1 then 0x1000101 else 0x1001FC3 } end
+      return r end
+    local function door_of(h) for _, d in R.doors do if d.h == h or d.id == h then return d end end; return nil end
+    local function cross(x, y, x2, y2, cx, cy, ax, ay, half) -- how far along the line it meets a piece of wall with this middle and direction
+      local dx, dy = x2 - x, y2 - y; local under = dx * ay - dy * ax; if math.abs(under) < 1e-6 then return nil end
+      local t = ((cx - x) * ay - (cy - y) * ax) / under; local u = ((cx - x) * dy - (cy - y) * dx) / under; return if t > 0.001 and t < 1 and math.abs(u) <= half then t else nil end
+    local function open_to(c, x, y) for _, w in R.walls do if math.abs(w[1] - x) + math.abs(w[2] - y) < 3 and cross(c.x, c.y, x, y, w[1], w[2], -w[5], w[4], 0.3) then return false end end; return true end -- no floor inside a wall or on the other side of it
+    local function cell(x, y, z) local gx, gy, best, far = math.round((x - R.zero[1]) / R.step), math.round((y - R.zero[2]) / R.step), nil, 0.75; for i = -1, 1 do for k = -1, 1 do for _, n in R.at[(gx + i) * 1000 + gy + k] or {} do local c = R.cells[n]; local dx, dy = x - c.x, y - c.y; local l = math.sqrt(dx * dx + dy * dy); if l < far and math.abs(c.z - z) < 0.7 and open_to(c, x + dx / (l + 0.01) * 0.1, y + dy / (l + 0.01) * 0.1) then best, far = n, l end end end end; return best end
+    local function free(a, b) -- from one place on the floor to the next
+      local x, y = math.min(a.gx, b.gx), math.min(a.gy, b.gy); if math.abs(a.z - b.z) > 0.45 or R.shut[string.format("%d,%d,%d,%d", x, y, math.max(a.gx, b.gx), math.max(a.gy, b.gy))] then return false end
+      for _, d in R.doors do if d.open < 0.5 and cross(a.x, a.y, b.x, b.y, d.mx, d.my, d.ax, d.ay, d.half + 0.1) then return false end end; return true end
+    local function clear(a, b) -- in a straight line over the floor, with room for their shoulders
+      local dx, dy = b[1] - a[1], b[2] - a[2]; local l = math.sqrt(dx * dx + dy * dy); if l < 0.01 then return true end; local sx, sy = -dy / l * 0.25, dx / l * 0.25
+      for side = -1, 1, 2 do local x, y, x2, y2 = a[1] + sx * side, a[2] + sy * side, b[1] + sx * side, b[2] + sy * side
+        for _, w in R.walls do if cross(x, y, x2, y2, w[1], w[2], -w[5], w[4], 0.3) then return false end end; for _, d in R.doors do if d.open < 0.5 and cross(x, y, x2, y2, d.mx, d.my, d.ax, d.ay, d.half) then return false end end end
+      for n = 1, math.floor(l / 0.4) do if not cell(a[1] + dx * n * 0.4 / l, a[2] + dy * n * 0.4 / l, 2.25) then return false end end; return true end
+    local function way(x, y, z, to) local tx, ty, tz = string.unpack("<fff", to); local from, goal = cell(x, y, z), cell(tx, ty, tz); if not from or not goal then return {} end
+      local came, list, at = { [from] = 0 }, { from }, 1
+      while list[at] and not came[goal] do local n = list[at]; at += 1; local c = R.cells[n]; for _, s in { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } } do for _, m in R.at[(c.gx + s[1]) * 1000 + c.gy + s[2]] or {} do if not came[m] and free(c, R.cells[m]) then came[m] = n; table.insert(list, m) end end end end
+      if not came[goal] then return {} end
+      local l, n = { { tx, ty, tz } }, goal; while n ~= 0 do local c = R.cells[n]; table.insert(l, 1, { c.x, c.y, c.z }); n = came[n] end; table.insert(l, 1, { x, y, z })
+      local short, k = { l[1] }, 1; while k < #l do local far = math.min(#l, k + 30); while far > k + 1 and not clear(l[k], l[far]) do far -= 1 end; k = far; table.insert(short, l[k]) end; return short end -- only its corners, as the game gives them
+    local function behind() -- how far along their way they stop behind someone: the game's walk does that, unless flag 67 is on
+      if W.flag[67] or not X.people then return math.huge end; if X.behind_of == X.way then return X.behind end; X.behind_of, X.behind = X.way, math.huge
+      local gone = 0; for i = 2, #X.way do local a, b = X.way[i - 1], X.way[i]; local l = math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2)
+        for s = 0.1, l, 0.1 do for _, who in X.people do local function off(d) return math.sqrt((a[1] + (b[1] - a[1]) * d / l - who[1]) ^ 2 + (a[2] + (b[2] - a[2]) * d / l - who[2]) ^ 2) end; if off(s) < 0.6 and off(s) < off(s - 0.1) then X.behind = gone + s - 0.1; return X.behind end end end; gone += l end; return X.behind end
+    local function place() if not X.way then return X.x, X.y end; local left = (NOW_TICK() - X.way_from) / 30 * 2.5; local stop = behind(); local held = left >= stop; left = math.min(left, stop) -- they walk, 2.5 m a second
+      for i = 2, #X.way do local a, b = X.way[i - 1], X.way[i]; local l = math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2); if left < l then local k = left / l; return a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, not held end; left -= l end; local e = X.way[#X.way]; return e[1], e[2] end
+    local function stand() X.x, X.y = place(); X.way = nil end
+    local function person(h) return X.people and X.people[h] end
+    local function where(h) local who = person(h); if who then return who[1], who[2], 3.21 end; if h == PA then local x, y = place(); X.x0, X.y0 = x, y; return x, y, 3.27 elseif h == ME then return X.mx, X.my, 3.2 end; for _, d in R.doors do if d.h == h then return d.x, d.y, d.z end end; for k, p in PROPS do if p == h then for _, t in R.things do if t[1] == k then return t[3], t[4], t[5] end end end end; return 0, 0, 0 end
+    P("ENTITY::GET_ENTITY_COORDS", "", where)
+    P("ENTITY::DOES_ENTITY_EXIST", "", function(h) return h == PA or h == ME or h == PROPS[7] or h == PROPS[3] or door_of(h) ~= nil or person(h) ~= nil end)
+    P("ENTITY::IS_ENTITY_A_PED", "h->b", function(h) return h == ME or h == PA or person(h) ~= nil end)
+    P("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", function(h) return if h == GUARD then "SECURITY_GUARD" else "CIVMALE" end)
+    P("ENTITY::_GET_ENTITIES_NEAR_POINT", "", function(at, r, _, kind) X.set = {}; local px, py = string.unpack("<ff", at); local l = { ME, PA }; for h in X.people or {} do table.insert(l, h) end; if kind == 3 then l = { PROPS[7], PROPS[3] }; for _, d in R.doors do table.insert(l, d.h) end end; for _, h in l do local x, y = where(h); if math.sqrt((x - px) ^ 2 + (y - py) ^ 2) <= r then table.insert(X.set, h) end end; return #X.set end)
+    P("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "", function(_, k) local n = 0; for _, t in R.things do if t[1] == k then n += 1 end end; return n end)
+    P("SCRIPT::_GET_ENTITY_FIXTURE_TRANSFORM", "", function(_, k, i, _, b) for _, t in R.things do if t[1] == k and t[2] == i then for n = 0, 2 do buffer.writef32(b, 8 + n * 4, t[3 + n]) end; return true end end; return false end)
+    P("OBJECT::_IS_PROP_A_DOOR", "", function(h) return door_of(h) ~= nil end); P("OBJECT::_GET_DOOR_FROM_ENTITY", "", function(h) return string.format("0x%016X", door_of(h).id) end)
+    P("OBJECT::_IS_LOCKED_DOOR", "", function(d) return door_of(d).locked end); P("OBJECT::_GET_DOOR_OPEN_RATIO", "", function(d) return door_of(d).open end)
+    P("OBJECT::_SET_DOOR_RATIO_AWAY_FROM_POSITION", "", function(d, r) assert(not door_of(d).locked); door_of(d).open = r; did("open") end)
+    P("ENTITY::GET_ENTITY_MODEL", "", function(h) local d = door_of(h); return string.format("0x%016X", if d then d.id else 5) end)
+    P("MISC::GET_MODEL_DIMENSIONS", "", function(m, a, b) local d = door_of(m); if d then buffer.writef32(a, 0, d.low); buffer.writef32(b, 0, d.high) else buffer.writef32(b, 0, 1) end end)
+    P("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "", function(h, o) local d = door_of(h); local along, off = string.unpack("<ff", o); return d.x + d.ax * along + d.nx * off, d.y + d.ay * along + d.ny * off, d.z end)
+    P("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "", function(a, b) local x, y, z = string.unpack("<fff", a); local x2, y2, z2 = string.unpack("<fff", b); X.hit = nil
+      if math.abs(x - x2) + math.abs(y - y2) < 0.01 then local n = cell(x, y, math.clamp(2.25, math.min(z, z2), math.max(z, z2))); if n and R.cells[n].z <= z and R.cells[n].z >= z2 then X.hit = { x, y, R.cells[n].z } end; return 5 end
+      local best, what = 1, nil
+      for _, w in R.walls do local t = cross(x, y, x2, y2, w[1], w[2], -w[5], w[4], 0.3); if t and t < best then local h = z + (z2 - z) * t; if (if w[6] == 1 then h > w[3] - 0.42 or w[3] > 3.74 --[[ measured from on top of a desk: the desk is below it ]] else h < w[3] + 0.43) then best, what = t, w[7] == 1 and PROPS[7] end end end
+      for _, d in R.doors do if d.open < 0.5 then local t = cross(x, y, x2, y2, d.mx, d.my, d.ax, d.ay, d.half); if t and t < best then best, what = t, d.h end end end
+      for h, who in X.people or {} do local l = math.sqrt((x2 - x) ^ 2 + (y2 - y) ^ 2); local t = cross(x, y, x2, y2, who[1], who[2], -(y2 - y) / l, (x2 - x) / l, 0.25); if t and t < best then best, what = t, h end end -- people are hit as well
+      if what ~= nil then X.hit = { x + (x2 - x) * best, y + (y2 - y) * best, z + (z2 - z) * best, what or nil } end; return 5 end)
+    P("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", "", function(p, b) if person(p) then did("sent"); return end; assert(p == PA); stand(); local w = way(X.x, X.y, 2.25, buffer.readstring(b, 8, 12)); X.follows = (X.follows or 0) + 1; X.route = { way = w, at = NOW_TICK() + 6, was = 1 }; X.pace = 2; if #w > 0 then X.way, X.way_from = w, NOW_TICK(); did("walk") end end)
+    P("PATH::NAVMESH_REQUEST_PATH", "", function(_, from, to) X.asked = X.asked or {}; if X.last and NOW_TICK() - X.last < 30 then return -1 end; X.last = NOW_TICK(); X.paths = (X.paths or 0) + 1; X.id = (X.id or 32) + 1; local x, y, z = string.unpack("<fff", from); X.asked[X.id] = { way = way(x, y, z - 1, to), at = NOW_TICK() + 30 }; return X.id end)
+    P("PATH::_FIND_CLOSEST_NAVMESH_POINT", "", function() return 0, 0, 0 end) -- as in the game: nothing inside a store
+    P("TASK::CLEAR_PED_TASKS", "", function(h) if person(h) then did("clerk cleared"); return end; assert(h == PA); stand(); X.doing, X.clip = nil, nil; did("clear") end)
+    P("TASK::TASK_GO_STRAIGHT_TO_COORD", "", function(p, a) stand(); did("straight"); local x, y = string.unpack("<ff", a); X.way, X.way_from = { { X.x, X.y }, { x, y } }, NOW_TICK() end)
+    P("ENTITY::GET_ENTITY_SPEED", "", function() local _, _, on = place(); return if on then 2 else 0 end)
+    local memory, run_before = PROMPT_MEMORY, GRAB_RUN; DOOR_FLAGS, DOOR_SORT = 1, 1
+    GRAB_RUN = function(at, a, ...) if at == 0x686700 then now = R and door_of(a) end; return if run_before then run_before(at, a, ...) else nil end
+    PROMPT_MEMORY = function(a, size) if a == 0x660000034 then local b = buffer.create(size); buffer.writeu32(b, 0, if now then now.flags else 1); return b end; if a == 0x66100009C or a == 0x662000050 or a == 0x66200100D then local b = buffer.create(size); if size == 8 then buffer.writeu32(b, 0, 0x62001000); buffer.writeu32(b, 4, 6) elseif size == 1 then buffer.writeu8(b, 0, 1) else buffer.writeu32(b, 0, 7) end; return b end; return memory(a, size) end
+    -- x, y: where your partner stands at the order; open: what is different about the doors, by number in the file
+    local function real(name, x, y, o, doors) R = load(name); for i, how in doors do for k, v in how do R.doors[i][k] = v end end; o.x, o.y, o.mx, o.my, o.locked = x, y, o.mx or x - 1.5, o.my or y, false; store_with(o); MOD_MENU("locked_stops", true) end
+    local function steps() return select(2, string.gsub(list(), "walk", "")) end
+
+    -- 2F690B6F. 1 the shop's door, 2 and 5 the back doors, 3 takes the snap gun, 4 explosives, 6 the window of the counter. 1 January, 13:36
+    local SHOP = { [1] = { locked = false, open = 1 } }
+    real("2F690B6F", -620.42, 1635.28, { panel = 0, tape = 2 }, SHOP); order(300); check(X.panel == 1 and steps() <= 3, "real store: the alarm in the room they are in, as at 13:36:07: " .. list())
+    real("2F690B6F", -620.42, 1635.28, { panel = 1, tape = 0 }, { [1] = { locked = false, open = 1 }, [2] = { open = 1 }, [3] = { locked = false, open = 1 } }); order(1500); check(X.tape == 2, "real store: with the back door and the door for the snap gun open, round the building to the tape: " .. list()); check(has("as far as seen: by a closed door") or has("as far as seen: nothing between"), "and the log says which way out it found")
+    real("2F690B6F", -621.49, 1636.86, { panel = 1, tape = 0 }, SHOP); order(900); check(X.tape == 0 and steps() == 0 and has("secure: dropped"), "real store: the tape behind the snap gun door, seen through the window of the counter: not a step, as at 13:36:18 it was: " .. list())
+    check(has("The tape is behind a locked door. Have it unlocked first") and has("shuts it in, snap gun"), "and the message is about the lock they can pick, not the door for explosives next to it")
+    real("2F690B6F", -621.49, 1636.86, { panel = 1, tape = 0 }, SHOP); go(900); order(120); check(X.tape == 0 and steps() == 0 and has("secure: dropped"), "the same, looked at beforehand: " .. list())
+    -- 13:57:50 with 1.12.114, from outside the back doors, which stood open, and for each way the guards can stand there. The clerk stands
+    -- right in front of the window of the counter
+    for n, guards in STORES["2F690B6F"].guards do
+      for _, clerk in { false, STORES["2F690B6F"].clerk } do
+      local people = { [SHOPPER] = clerk or nil, [GUARD] = guards[1] }
+      real("2F690B6F", -627.38, 1642.50, { panel = 1, tape = 0, mx = -625.07, my = 1642.27, people = people }, { [2] = { open = 0.9 }, [5] = { open = 0.9 } }); order(900)
+      local said = {}; for _, s in log do if string.find(s, "secure:", 1, true) then table.insert(said, string.sub(s, 1, 170)) end end
+      check(X.tape == 0 and steps() == 0 and has("secure: dropped") and not has("not shut in") and not has("about to shoot") and not string.find(list(), "sent", 1, true) and not string.find(list(), "clerk cleared", 1, true), "real store, guards " .. n .. ": the tape from behind, " .. (if clerk then "the clerk at the window" else "no clerk") .. ": shut in, not a step, no guard: " .. list() .. " | " .. table.concat(said, " | "))
+      end
+      -- 13:36:18, from the shop, with everyone in their place
+      real("2F690B6F", -621.49, 1636.86, { panel = 1, tape = 0, mx = -619.82, my = 1634.36, people = { [SHOPPER] = STORES["2F690B6F"].clerk, [GUARD] = guards[1] } }, SHOP); order(900)
+      check(X.tape == 0 and steps() == 0 and has("secure: dropped") and has("shuts it in, snap gun") and has("a wall below it") and not has("not shut in") and not has("about to shoot") and not string.find(list(), "sent", 1, true) and not string.find(list(), "clerk cleared", 1, true), "real store, guards " .. n .. ": the tape from the shop, with the clerk and the guard there, nobody sent off: " .. list())
+    end
+    -- 1 January, 14:12: nobody who works there is sent off. The door for the snap gun is open now; the clerk is at their place, or in that doorway
+    for _, spot in { "place", "doorway" } do
+      local open = { [1] = { locked = false, open = 1 }, [3] = { locked = false, open = 1 } }; local c = load("2F690B6F").doors[3]
+      local clerk = if spot == "place" then STORES["2F690B6F"].clerk else { c.mx, c.my }
+      real("2F690B6F", -625.74, 1642.62, { panel = 1, tape = 0, mx = -624.94, my = 1642.10, people = { [SHOPPER] = clerk } }, open); order(900)
+      check(X.tape == 2 and not string.find(list(), "sent", 1, true) and not string.find(list(), "clerk cleared", 1, true) and X.shop_deaf == nil and not W.flag[67], "real store, the clerk " .. (if spot == "place" then "at the window" else "in the doorway") .. ": stays there, your partner walks through them to the tape, and walks around people again after it: " .. list())
+    end
+    -- 63881D62, the alarm with a clear way to it, 1 January, 15:06:24: the guards had been shot down 70 seconds before and lay where they fell. The
+    -- game had gone back to "not incapacitated" for one of them, and your partner went for that one first. For each place one lay at
+    for n, lay in STORES["63881D62"].guards[1] do
+      for _, how in { "floor", "out cold", "feet" } do
+        OUT_COLD = if how == "out cold" then { [GUARD] = true } else nil
+        real("63881D62", -308.08, 2307.09, { panel = 0, tape = 1, mx = -316.06, my = 2307.92, people = { [GUARD] = lay, [SHOPPER] = STORES["63881D62"].clerk }, hands = if how == "floor" then { [GUARD] = "floor" } else nil }, { [1] = { locked = false, open = 1 }, [2] = { open = 0 }, [3] = { open = 0 } }); order(900)
+        if how ~= "feet" then check(X.panel == 1 and not has("about to shoot") and not string.find(list(), "draw", 1, true), "real store, a guard on the floor at place " .. n .. ", " .. how .. ": left alone, straight to the alarm: " .. list())
+        elseif n == 1 then check(has("about to shoot"), "and one on their feet there is still a guard: " .. list()) end
+      end
+    end
+    OUT_COLD = nil
+    R = nil; for name, o in T do N[name] = o or nil end; PROMPT_MEMORY, GRAB_RUN, DOOR_FLAGS, DOOR_SORT = memory, run_before, nil, nil
+  end)()
   store_with(); order(0); local at_door; for _ = 1, 600 do go(1); if at_door == nil and string.find(list(), "snapgun", 1, true) then at_door = NOW_TICK() end; if string.find(list(), "unlock", 1, true) then break end end; local took = (NOW_TICK() - at_door) / 30; check(took > 4.8 and took < 6.2, "until the prompt is done: " .. took)
   store_with({ stubborn = true }); order(900); check(string.find(list(), "unlock clear flags open straight walk", 1, true) ~= nil and X.panel == 1, "the store doesn't unlock it: the door itself: " .. list())
   store_with({ stubborn = true, bolted = true }); order(1500); check(has("stays locked") and has("They can't get to the security here") and X.panel == 0, "a door that stays shut: they give up, no endless tries: " .. list())
   store_with({ refuses = true }); order(900); check(string.find(list(), "snapgun clear clip8BC85AA7 unlock", 1, true) ~= nil and string.find(list(), "clip64878D8A alarm", 1, true) ~= nil and string.find(list(), "clip4297EC12 tape", 1, true) ~= nil and X.tape == 2, "the game refuses its animations: the clips alone: " .. list())
   store_with({ locked = false, gun = 0xA001 }); order(600); check(string.sub(list(), 1, 4) == "away" and not string.find(list(), "draw", 1, true) and X.panel == 1, "a gun in their hands goes away, no locked door: straight there: " .. list())
   store_with({ locked = false }); order(20); X.gun = 0xA001; go(6); check(X.gun == nil, "and again when the game gives them one")
-  store_with({ guard = 7 }); order(1200); check(string.find(list(), "unlock clear open straight clear draw aim shoot clear wound straight", 1, true) ~= nil and X.panel == 1 and X.tape == 2 and X.safe == false and X.gun == nil, "a guard behind the door: one shot in the leg once it is open, then on with it: " .. list()); check(select(2, string.gsub(list(), "shoot", "")) == 1 and select(2, string.gsub(list(), "draw", "")) == 1, "once")
+  store_with({ guard = 7 }); order(1200); check(string.find(list(), "unlock clear open straight clear draw aim shoot wound clear straight", 1, true) ~= nil and X.panel == 1 and X.tape == 2 and X.safe == false and X.gun == nil, "a guard behind the door: one shot in the leg once it is open, then on with it: " .. list()); check(select(2, string.gsub(list(), "shoot", "")) == 1 and select(2, string.gsub(list(), "draw", "")) == 1, "once")
   store_with({ guard = 7, group = "CIVMALE" }); order(1200); check(not string.find(list(), "draw", 1, true) and X.panel == 1, "someone who works there: left alone")
   store_with({ guard = 7, group = "COP", armed = true }); order(1200); check(not string.find(list(), "draw", 1, true), "the police: not their business")
   store_with({ shopper = true, locked = false }); order(600); check(not string.find(list(), "draw", 1, true) and X.panel == 1, "a customer: left alone")
-  store_with({ guard = 7 }); order(0); for _ = 1, 900 do go(1); if string.find(list(), "aim", 1, true) then break end end; check(X.safe == true, "while they aim"); menu(true); check(ROB_ROW() == "LEAVE THE SECURITY", "the row to stop"); r3(); check(X.safe == false and has("you told them to stop"), "stopped: the guard is as before")
+  store_with({ guard = 7 }); order(0); for _ = 1, 900 do go(1); if string.find(list(), "aim", 1, true) then break end end; check(not X.safe, "while they aim"); menu(true); check(ROB_ROW() == "LEAVE THE SECURITY", "the row to stop"); r3(); check(X.safe == false and has("you told them to stop"), "stopped: the guard is as before")
   store_with({ dud = true, tape = false }); order(900); check(has("alarm panel left out: it doesn't go off") and select(2, string.gsub(list(), "alarm", "")) == 2, "a panel that stays on: twice, then left: " .. list())
   store_with({ tape = false }); order(900); check(has("The cameras here have no recorder"), "cameras without a recorder: said so")
   store_with({ panel = 1, tape = 2 }); menu(true); check(ROB_ROW() == nil and has("no alarm, recorder or guard here"), "nothing left: no row"); menu(false)
@@ -1442,16 +1770,21 @@ do
   store_with({ locked = false, y = 3, tape = 2 }); order(900); check(X.panel == 1 and not string.find(list(), "tape", 1, true), "the nearer one is done already: the other one: " .. list())
   store_with(); order(10); check(X.pace == 2 and X.rate == nil, "walking there as usual"); X.near_me = true; W.buttons.LT = true; go(3); W.buttons.RT = true; go(2); W.buttons.RT = nil; go(3); check(has("told to hurry") and X.pace == 3 and X.rate == 1.25, "L2 at them and R2: they hurry, also with the robbing switched off"); W.buttons.LT = nil; local at_door; for _ = 1, 600 do go(1); if at_door == nil and string.find(list(), "snapgun", 1, true) then at_door = NOW_TICK() end; if string.find(list(), "unlock", 1, true) then break end end; took = (NOW_TICK() - at_door) / 30; check(took > 4.8 and took < 6.2, "the lock takes as long as your prompt: " .. took); go(900); check(X.panel == 1 and X.tape == 2, "and the rest: " .. list())
   store_with({ prompt = 1e9 }); order(1500); check(X.locked and not string.find(list(), "unlock", 1, true) and not has("secure: over"), "the prompt isn't finished: the door stays locked, they wait: " .. list()); X.prompt = 0; go(900); check(X.panel == 1, "and when it is: on with it: " .. list())
-  store_with({ leaves = true }); order(1500); check(X.locked and not string.find(list(), "unlock", 1, true) and has("the door is still locked: once more") and select(2, string.gsub(list(), "snapgun", "")) > 3 and X.panel == 0, "you leave the prompt: it comes back, and the door stays locked: " .. list()); X.leaves = nil; go(900); check(X.panel == 1, "and when you finish it: on with it")
+  -- until 1.12.102 the prompt came back here for as long as the door was locked. He wants it to stop them (31 December)
+  store_with({ leaves = true }); order(1500); check(X.locked and not string.find(list(), "unlock", 1, true) and has("secure: over") and has("you left the lock") and X.panel == 0, "you leave the prompt: the order is over, and the door stays locked: " .. list())
+  check(select(2, string.gsub(list(), "snapgun", "")) == 1, "and they don't start on the lock again: " .. list())
+  X.leaves = nil; order(900); check(X.panel == 1 and not X.locked, "ordered again and finished: on with it: " .. list())
   do
     local before = PROMPT_MEMORY; PROMPT_MEMORY = function(a, size) if a == 0x660000034 then local b = buffer.create(size); buffer.writeu32(b, 0, DOOR_FLAGS); return b end; if a == 0x66100009C or a == 0x662000050 or a == 0x66200100D then local b = buffer.create(size); if size == 8 then buffer.writeu32(b, 0, 0x62001000); buffer.writeu32(b, 4, 6) elseif size == 1 then buffer.writeu8(b, 0, DOOR_SORT) else buffer.writeu32(b, 0, 7) end; return b end; return before(a, size) end
     DOOR_FLAGS, DOOR_SORT = 0x1001, 17; store_with({ prompt = 1e9 }); order(1500); check(X.locked and not string.find(list(), "unlock", 1, true) and select(2, string.gsub(list(), "screwdriver", "")) == 1, "the screwdriver waits for you as well, however long: " .. list()); X.prompt = 0; go(900); check(X.panel == 1 and has("you finished the prompt"), "and when it is done: on with it")
     DOOR_FLAGS, DOOR_SORT = nil, nil; PROMPT_MEMORY = before
   end
-  store_with({ locked = false, shopper = true, shop_x = 7.6, y = 0 }); order(900); check(string.find(list(), "sent", 1, true) and X.shop_x < 2 and X.shop_deaf == false and X.panel == 1 and X.tape == 2 and has("is sent out of the way"), "someone who stands at the panel: sent out, and as before when it is over: " .. list())
-  store_with({ locked = false, shopper = true, shop_x = 7.6, stays = true, stuck = true, x = 6 }); order(300); check(string.find(list(), "sent sent put", 1, true) and X.shop_x == -3 or string.find(list(), "put", 1, true), "they don't get out: put there, as nobody looks: " .. list())
-  store_with({ locked = false, shopper = true, shop_x = 7.6, stays = true, stuck = true, x = 6, watched = true }); order(300); check(not string.find(list(), "put", 1, true), "never while you see it: " .. list())
-  store_with({ guard = 7, no_shot = true }); order(1500); check(string.find(list(), "draw aim shoot shoot clear fight clear wound", 1, true) and has("a shot of their own") and not string.find(list(), "bullet", 1, true), "no shot comes: as in a fight then: " .. list())
+  -- his decision of 1 January 2027: people leave only for the order to empty the tills. Until 1.12.115 they were sent out here, or put elsewhere
+  store_with({ locked = false, shopper = true, shop_x = 7.6, y = 0 }); order(20); check(W.flag[67] == true, "on their way: not around people, but through them"); order(0); go(900); check(not string.find(list(), "sent", 1, true) and X.shop_x == 7.6 and X.shop_deaf == nil and W.flag[67] == false, "someone who stands at the panel stays there, and when you stop it they walk around people again: " .. list())
+  store_with({ locked = false, shopper = true, shop_x = 7.6, y = 0 }); order(900); check(X.panel == 1 and X.tape == 2 and X.shop_x == 7.6 and X.shop_deaf == nil and X.back and W.flag[67] == false, "and both are done with them there, and all is as before: " .. list())
+  store_with({ locked = false, shopper = true, shop_x = 7.6, stuck = true, x = 6 }); order(300); check(not string.find(list(), "put", 1, true) and not string.find(list(), "sent", 1, true) and X.shop_x == 7.6, "nor moved when your partner is stuck and nobody looks: " .. list())
+  store_with({ locked = false }); W.flag[67] = true; order(900); check(X.tape == 2 and W.flag[67] == true, "set by the game before the order: left as it was")
+  store_with({ guard = 7, no_shot = true }); order(1500); check(string.find(list(), "draw aim shoot shoot clear aim shoot shoot clear", 1, true) and has("no shot came") and not string.find(list(), "fight", 1, true) and not string.find(list(), "bullet", 1, true), "no shot comes: aimed again, never as in a fight, where the head could be hit: " .. list())
   store_with({ guard = 7, no_shot = 2 }); order(1800); check(not string.find(list(), "wound", 1, true) and not string.find(list(), "bullet", 1, true) and has("that guard is left alone") and X.safe == false and X.panel == 1, "still none: the guard stays on their feet, and no bullet out of nowhere: " .. list())
   store_with({ by_game = true }); order(900); check(not string.find(list(), "unlock", 1, true) and X.panel == 1 and X.tape == 2 and has("unlocked by the game"), "the game unlocks it with the prompt: nothing to add: " .. list())
   store_with({ refuses = true }); order(10); W.buttons.LT = true; go(3); W.buttons.RT = true; go(2); W.buttons.RT = nil; W.buttons.LT = nil; at_door = nil; for _ = 1, 600 do go(1); if at_door == nil and string.find(list(), "clip8BC85AA7", 1, true) then at_door = NOW_TICK() end; if string.find(list(), "unlock", 1, true) then break end end; took = (NOW_TICK() - at_door) / 30; check(took > 2.8 and took < 3.6, "without a prompt and in a hurry: three seconds: " .. took)
@@ -1463,18 +1796,29 @@ do
   store_with({ locked = false }); order(60); check(X.noguns == true, "no guns while they do this"); order(5); check(X.noguns == false, "stopped: guns again")
   store_with({ locked = false, shut = true }); go(600); check(has("scout: a way in found") and X.follows == nil and X.paths == 0, "the way in is looked for before the order, and nobody walks for it"); order(20); check(list() == "walk4", "and he goes there at once: " .. list()); go(900); check(X.panel == 1 and X.tape == 2, "to the end")
   store_with({ locked = false, nofloor = true }); go(200); check(not has("places to ask for") and not has("no way from here"), "the store isn't loaded yet: looked at again later"); X.nofloor = nil; go(200); check(has("places to ask for") and has("scout: a way in found"), "and then it is")
+  -- the alarm right behind a door you opened yourself: straight to it, no detour to another closed door
+  store_with({ locked = false, shut = true, two = true }); go(700); check(has("ways known, the shortest"), "two closed doors, ways to both"); X.shut, X.ratio = nil, 1; order(20); check(has("a door changed since") and (list() == "walk7" or list() == "walk8"), "you opened one and order at once: straight to the alarm: " .. list())
+  store_with({ shut = true, two = true }); go(700); X.locked, X.shut, X.ratio = false, nil, 1; local had = X.id; go(500); check(X.id > had and has("scout: a door changed, looking again"), "asked again without a step, as a door was unlocked"); had = X.id; go(300); check(X.id == had, "once, not on and on"); order(20); check(has("the shortest of") and (list() == "walk7" or list() == "walk8"), "and that is used: " .. list())
+  store_with({ locked = false, shut = true, two = true }); go(700); X.x = 7; go(700); order(20); check(not has("a door changed") and (sent[1] == "walk7" or sent[1] == "walk8"), "no door changed but they walked on, past them: straight to the alarm: " .. list())
+  -- seen in game (1.12.105): the game says nothing for a second about the first place at the alarm, and they went to a locked door instead
+  store_with({ x = 6.2, mute = "first" }); order(120); check(X.mute ~= "first" and (list() == "walk7" or list() == "walk8" or string.find(list(), "^walk[78] clear press")) and has("no answer yet"), "no answer about one place at the alarm: another place at it, not the locked door: " .. list())
+  -- seen in game (1.12.112): the alarm 1.9 m away in the same room, a no about one place at it, and they ran out of the room to a door
+  local function stays() return (string.find(list(), "walk6", 1, true) or string.find(list(), "walk5", 1, true) or string.find(list(), "walk4", 1, true)) == nil and has("going to the alarm panel") end
+  store_with({ x = 6.2, refuse = "first" }); order(120); check(X.refuse ~= "first" and stays(), "a no about one place at the alarm, in the same room: another place at it, not a door: " .. list())
+  store_with({ x = 6.2, refuse = "first" }); for _ = 1, 40 do if X.refuse == "first" then go(5) end end; go(45); order(120); check(has("the way in: 1 places without a way") and stays(), "the same, known from the look beforehand: " .. list())
+  store_with({ x = 6.2, mute = "room" }); order(400); check(string.find(list(), "walk6", 1, true) or string.find(list(), "walk5", 1, true), "no answer about any of them: the door after all: " .. list()); check(has("no answer yet about") and not has("no way to it, but one"), "and the log doesn't call that no way")
   store_with({ locked = false, shut = true }); go(20); order(900); check(X.panel == 1 and X.tape == 2 and X.paths == 0, "ordered in the middle of it: fine too")
   store_with({ locked = false, shut = true }); go(600); check(has("ways known, the shortest") and X.paths == 0, "every place asked for, the shortest known"); local asked = X.id; go(200); check(X.id == asked, "and nothing more while they stay there"); X.x = -8; go(200); check(X.id > asked, "they walked on: asked again from there"); X.x = 0; MENU_PRESS("route_clear"); go(5); check(has("scout: cleared"), "cleared"); asked = X.id; go(240); check(X.id > asked, "and looked for again at once")
   for k in store do check(string.sub(k, 1, 4) ~= "way_", "nothing about a store is kept in the settings: " .. k) end
   store.way_ABCD1234_7_0 = "5 0 0"; start("keep settings"); check(store.way_ABCD1234_7_0 == nil and store.secure ~= nil, "what earlier versions kept is gone")
   N2("INTERIOR::GET_INTERIOR_FROM_ENTITY", "", function(h) return if h == GUARD and X.next_door then 9 else 5 end)
   store_with({ guard = 25 }); X.panel, X.tape, X.next_door = nil, nil, true; go(200); menu(true); check(ROB_ROW() == nil, "the guard of the shop next door isn't one of this store"); menu(false)
-  store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(200); order(10); check(has("no panel or recorder, so the guard") and X.gun == nil, "no alarm and no recorder: the guard himself"); X.x = 14; go(200); check(string.find(list(), "draw aim shoot clear wound", 1, true) ~= nil and has("the guard is down") and X.safe == false and X.gun == nil and X.deaf == false, "one shot in the leg, and that is all: " .. list()); menu(true); check(ROB_ROW() == nil, "nobody left: no row"); menu(false)
+  store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(200); order(10); check(has("no panel or recorder, so the guard") and X.gun == nil, "no alarm and no recorder: the guard himself"); X.x = 14; go(200); check(string.find(list(), "draw aim shoot wound clear", 1, true) ~= nil and has("the guard is down") and X.safe == false and X.gun == nil and X.deaf == false, "one shot in the leg, and that is all: " .. list()); menu(true); check(ROB_ROW() == nil, "nobody left: no row"); menu(false)
   store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(10); 
   do -- the sign, a second and a half before the shot, the light, and those who give up
     local function hunt(o) store_with(o); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); local sign; for _ = 1, 300 do go(1); if not sign and has("secure: about to shoot a guard") then sign = NOW_TICK() end; if X.fired_at then break end end; return X.drawn_at end
     local sign = hunt({ guard = 25 }); check(sign and X.fired_at and (X.fired_at - sign) / 30 > 1.15 and (X.fired_at - sign) / 30 < 1.4, "nobody has to begin: the bar first, as it is nearly full the order to fire, which takes them half a second: " .. tostring(sign and X.fired_at and (X.fired_at - sign) / 30))
-    go(20); check(X.down and X.safe == false and has("a shot of their own after 0.2"), "down with the first shot"); go(30); check(has("1 guards down, 0 gave up"), "and over")
+    go(20); check(X.down and X.safe == false and has("a shot of their own after 0.2"), "down with the first shot"); go(30); check(has("1 guards down, 0 got away"), "and over")
     hunt({ guard = 25, yaw = 90 }); local rings, low = 0, 0; for _, d in DRAWN do if d[1] ~= "text" and d[1] ~= "hint" then rings += 1 end end; check(has("about to shoot a guard, behind you") and rings >= 80, "behind you: said so, and the bar is on the screen: " .. rings)
     do hunt({ guard = 25 }); store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; menu(true); r3(); W.buttons.DPAD_RIGHT = nil; local frames, empty, at, first = 0, 0, nil, nil -- looked at from the very first frame, while the menu still closes
       for i = 1, 400 do DRAWN = {}; if i == 6 then GAME_MENU(false); W.fx = nil end; go(1); local n = 0; for _, d in DRAWN do if d[1] == "shape" or d[1] == "circle" then n += 1 end end; if n >= 70 then frames += 1; at = at or true; first = first or n elseif at and not X.down then empty += 1 end; if X.down then break end end
@@ -1482,47 +1826,443 @@ do
       check(first ~= nil and first <= 80, "the bar starts empty: " .. tostring(first)) end
     do local function bar() DRAWN = {}; MOD_DRAW(); local pink, x, y = 0, 0, 0; for _, d in DRAWN do if d[1] == "circle" then x += d[2] + d[4] / 2; y += d[3] + d[5] / 2; pink += 1 end end; return pink, x / pink, y / pink end
       store_with({ guard = 25, not_aiming = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("about to shoot a guard") then break end end; go(36); check(not X.fired_at and has("told once more"), "they don't aim yet: no shot, told once more: " .. list()); X.not_aiming = nil; go(6); check(X.fired_at ~= nil and has("aiming already: true"), "and as soon as they do: the shot") end
-    store_with({ guard = 25, blocked_los = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(120); check(X.down and string.find(list(), "fight", 1, true) ~= nil and has("no clear line of sight"), "blocked line of sight moves around to shoot instead of aiming at a wall: " .. list())
-    hunt({ guard = 25 }); check(X.aimed == "knee", "the shot goes at a knee, not at the body: " .. tostring(X.aimed)); go(20); check(has("at the left knee") and has("seen to hit: false"), "and the log says where, and if it hit")
+    store_with({ guard = 25, blocked_los = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(120); check(not X.down and not X.fired_at and not X.shielded and string.find(list(), "fight", 1, true) == nil and has("no clear line of sight") and has("steps to a place with a clear line of sight"), "blocked line of sight: a few steps to a place where it is clear, never as in a fight: " .. list()); X.blocked_los = nil; go(150); check(X.down and X.safe == false, "and once the line is clear, the shot: " .. list())
+    hunt({ guard = 25, blocked_los = true, clears = true }); go(20); local steps = 0; for _, l in log do if string.find(l, "steps to a place with a clear line of sight", 1, true) then steps += 1 end end; check(X.down and X.aimed == "knee" and steps == 1 and has("line free: true") and string.find(list(), "fight", 1, true) == nil, "the line is clear on the way there: one step, then this guard at the knee: " .. steps .. ", " .. list())
+    hunt({ guard = 25, blocked_los = true }); go(900); check(not X.fired_at and not X.down and has("still no clear line of sight") and has("that guard again later") and has("that guard is left alone") and has("secure: over") and string.find(list(), "fight", 1, true) == nil, "it never gets clear: a few places, once more later, and no shot")
+    hunt({ guard = 25, blocked_los = true, clears = true, narrow = true }); go(20); check(X.down and has("steps to a place with a clear line of sight, 1.0 m away"), "towards the guard first")
+    hunt({ guard = 25 }); check(X.aimed == "knee", "the shot goes at a knee, not at the body: " .. tostring(X.aimed)); go(20); check(has("at the left knee") and has("seen to hit: true"), "and the log says where, and if it hit")
+    -- you can shoot the guard your partner is busy with (he couldn't, for 9 seconds)
+    check(X.down and not X.nobody and X.safe == false, "you can hurt the guard the whole time"); check(not X.shielded, "and so can your partner: no protection at all")
+    -- shot at places that aren't vital, until they go down by it (his decision)
+    hunt({ guard = 25, need = 3 }); local first = NOW_TICK(); for _ = 1, 150 do go(1); if X.down then break end end; local took = (NOW_TICK() - first) / 30; go(6); check(X.down and X.orders == 3 and X.aimed == "knee" and took < 2.6 and has("hit 1 in that guard") and has("hit 3 in that guard, at the left knee: health 110, last hit in part 55120, down: true, dead: false") and has("after 3 hits"), "three bullets it takes: three in the knee, one after another: " .. tostring(X.orders) .. " in " .. took .. " seconds"); go(40); check(has("1 guards down, 0 got away"), "and then it is over")
+    hunt({ guard = 25, need = 99 }); go(1200); check(not X.down and X.orders == 20 and has("still on their feet after 10 hits") and has("that guard is left alone") and has("secure: over") and X.safe == false, "never goes down: ten hits, later ten more, then over: " .. tostring(X.orders))
+    -- his decision, 30 December: "just down a guard surrendering". These expected no shot before; now that holds for one who runs
+    hunt({ guard = 25, need = 99 }); for _ = 1, 60 do go(1); if X.landed then break end end; X.runs = true; go(150); check(X.landed == 1 and X.orders == 1 and has("that guard runs or is cuffed, no shot") and has("secure: over"), "runs after the first hit: no second one: " .. tostring(X.orders))
+    hunt({ guard = 25, need = 3 }); for _ = 1, 60 do go(1); if X.landed then break end end; X.quits = true; go(150); check(X.down and X.orders == 3 and has("1 guards down, 0 got away"), "gives up after the first hit: shot until they are down: " .. tostring(X.orders))
+    store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; go(6); X.down = true; go(120)
+    check(not X.fired_at and X.safe == false and has("that guard went down before your partner put them down, dead: false, hit by a bullet of theirs: false") and has("secure: over"), "you take down the guard your partner is about to shoot: no shot at someone on the floor, and on: " .. list())
+    check(has("1 guards down, 0 got away") and not has("No guard to take out here"), "and that one is counted as down")
+    store_with({ guard = 25, not_aiming = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("about to shoot a guard") then break end end; go(60); check(has("still not aimed at that guard after 1."), "they don't turn to the guard: the log says what they are doing")
+    check(not X.fired_at, "no aim after 1.8 seconds: no shot"); go(40); check(not X.fired_at and has("aiming anew"), "aimed at anew, still no shot"); X.not_aiming = nil; go(60); check(X.fired_at and X.down and not has("aiming already: false"), "and as soon as they aim, the shot, and that guard goes down")
+    hunt({ guard = 25, not_aiming = true }); go(700); check(not X.fired_at and not X.down and has("enough for now") and has("that guard again later") and has("that guard is left alone") and has("secure: over") and not has("turned off:"), "they never get to aim: no shot at all, that guard later once more, then left alone, and the order ends")
+    -- only a shot that hits puts a guard down (he saw one go down from a shot at a table)
+    hunt({ guard = 25, misses = 1 }); go(24); check(not X.down and not X.safe and has("shot 1 missed that guard") and has("seen to hit: false"), "a shot that hits a table: the guard stays on their feet"); go(80); check(X.down and X.orders == 2 and X.aimed == "foot" and has("a bullet of theirs hit that guard"), "and is aimed at again, now at a foot, and goes down when that hits: " .. tostring(X.orders) .. ", " .. tostring(X.aimed))
+    hunt({ guard = 25, misses = 99 }); go(900); check(not X.down and X.safe == false and has("shot 4 missed that guard") and has("that guard again later") and has("that guard is left alone") and X.orders == 8, "nothing hits: four shots, later four more, then left alone, on their feet and as before: " .. tostring(X.orders))
+    hunt({ guard = 25, misses = 99, you_shoot = true }); go(40); check(not X.down and has("shot 1 missed that guard"), "your bullets in that guard don't count as theirs")
+    hunt({ guard = 25, misses = 1 }); go(24); X.quits = true; go(100); check(X.down and X.orders == 2 and has("1 guards down, 0 got away"), "a guard who gives up after a miss is shot at again and goes down: " .. tostring(X.orders))
+    store_with({ guard = 25, no_draw = 2 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; go(66); X.gun = 0xA001; go(60); check(has("1.6 seconds since the turn order") and has("gun out: false, told to aim: false, their tasks") and X.down and not has("turned off:"), "the gun comes out late: the log says which way they face once the turn order is over")
+    hunt({ guard = 25, shelf = true, behind = true }); check(X.shelf_at and X.fired_at and X.x - X.shelf_at[1] >= 0.4 and has("the game says clear: true, something in the way 3.0 m") and has("steps to a place with a clear line of sight"), "the game says clear, but something is in the way: a step first, and it goes on until the ray is free too: " .. tostring(X.shelf_at and X.x - X.shelf_at[1])); go(20); check(X.down and has("the mod's own ray finds nothing in the way"), "and from there the shot")
+    store_with({ guard = 25, shelf = "long", behind = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); local went = 0; for _ = 1, 300 do go(1); if has("still no clear line of sight") then break end; went = math.max(went, X.x) end; check(has("still no clear line of sight") and not X.fired_at and went < 14.2, "no place near that has a clear line: not at once straight up to that guard, no shot: " .. went)
+    for _ = 1, 600 do go(1); if X.fired_at then break end end; check(has("that guard again later") and X.fired_at and X.x >= 19.5 and X.x < 21.5, "later once more: only as far as it takes to see them, and the shot from there: " .. X.x)
+    hunt({ guard = 25, blocked_los = true, clears = true, misses = 1 }); go(200); check(has("steps to a place with a clear line of sight") and has("shot 1 missed that guard") and X.down, "a miss after such a step counts as one too")
     local function bar_at(line) for _, l in log do local n = string.match(l, line .. ".*bar (%d+)%%"); if n then return tonumber(n) end end; return -1 end
     hunt({ guard = 25 }); go(20); check(bar_at("a shot of their own") >= 85 and bar_at("that shot:") >= 99, "the bar is full as the shot falls: " .. bar_at("a shot of their own") .. " and " .. bar_at("that shot:"))
     hunt({ guard = 25, back = true }); go(40); check(X.fired_at and X.shot_back == false and X.down and has("told once more"), "their back is turned while the game says they aim: aimed again, and no shot before they face that guard")
-    hunt({ guard = 25, armed = true, shopper = true, two = true, shop_x = 12 }); check(X.fired_at and has("a gun in their hands") and not has("turned off"), "a guard with a gun out comes before a nearer one without")
+    -- as seen in game: only the turn order turns them, 60 degrees a second, and clearing their tasks stops that
+    local turned_away
+    local function turner(o, begins, aside, stiff)
+      local off, from, was_f = begins, nil, {}; turned_away = false
+      local function now_off() if from and not stiff then return math.max(0, off - math.clamp((NOW_TICK() - from) / 30 - 0.2, 0, 1.3) * 60) end; return off end
+      local function swap(name, f) local old = N[name][2]; was_f[name] = old; N[name][2] = function(...) f(...); return old(...) end end
+      swap("TASK::TASK_TURN_PED_TO_FACE_COORD", function() off = now_off(); from = NOW_TICK() end)
+      swap("TASK::CLEAR_PED_TASKS", function(h) if h == PA then off = now_off(); from = nil end end)
+      swap("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", function(p) if p == PA and aside and not turned_away and has("stands in the line of the shot") then turned_away = true; off = aside; from = nil elseif p == PA then off = now_off(); from = NOW_TICK() end end) -- a step turns them too
+      was_f["ENTITY::GET_ENTITY_HEADING"] = N["ENTITY::GET_ENTITY_HEADING"][2]; N["ENTITY::GET_ENTITY_HEADING"][2] = function() return -math.pi / 2 + math.rad(now_off()) end
+      hunt(o); local at_shot = now_off(); go(20)
+      for name, f in was_f do N[name][2] = f end
+      return at_shot
+    end
+    do -- as in the game: 95 degrees a second after 0.4 seconds, for as long as the order says; an aim order from the side stops it, and no turn order helps after that
+      local off, from, ms, stuck, old = 178, nil, 0, false, {}
+      local function now_off() if from then return math.max(0, off - math.max(0, math.min((NOW_TICK() - from) / 30, ms / 1000) - 0.4) * 95) end; return off end
+      local function swap(name, f) local was = N[name][2]; old[name] = was; N[name][2] = function(...) f(...); return was(...) end end
+      swap("TASK::TASK_TURN_PED_TO_FACE_COORD", function(_, _, long) if not stuck then off = now_off(); from, ms = NOW_TICK(), long end end)
+      swap("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", function(p) if p == PA and not stuck then off = now_off(); from, ms = NOW_TICK(), 3000 end end)
+      swap("TASK::CLEAR_PED_TASKS", function(h) if h == PA then off = now_off(); from = nil end end)
+      swap("TASK::TASK_SHOOT_WITH_WEAPON", function(_, b) off = now_off(); from = nil; if buffer.readu32(b, 0) == 0 and off >= 60 then stuck = true end end)
+      old["ENTITY::GET_ENTITY_HEADING"] = N["ENTITY::GET_ENTITY_HEADING"][2]; N["ENTITY::GET_ENTITY_HEADING"][2] = function() return -math.pi / 2 + math.rad(now_off()) end
+      hunt({ guard = 25 }); local at = now_off(); go(20)
+      for name, f in old do N[name][2] = f end
+      check(not stuck and at < 60 and X.down and has("the turn goes on first") and not has("still not aimed at that guard"), string.format("their back to the guard when the gun comes out: the turn isn't stopped by the aim: %.0f degrees off at the shot, stopped: %s", at, tostring(stuck)))
+    end
+    for _, how in { "far", "close" } do -- as in the game, 19:36 with 1.12.76: the turn order does nothing at all, an aim order from the side doesn't either; a walk turns them, 120 degrees a second after 0.5
+      local off, from, old, begun = 123, nil, {}, nil
+      local function now_off() if from then return math.max(0, off - math.max(0, (NOW_TICK() - from) / 30 - 0.5) * 120) end; return off end
+      local function swap(name, f) local was = N[name][2]; old[name] = was; N[name][2] = function(...) f(...); return was(...) end end
+      swap("TASK::TASK_FOLLOW_NAV_MESH_TO_COORD", function(p) if p == PA then off = now_off(); from = NOW_TICK() end end)
+      swap("TASK::CLEAR_PED_TASKS", function(h) if h == PA then off = now_off(); from = nil end end)
+      swap("TASK::TASK_SHOOT_WITH_WEAPON", function() off = now_off(); from = nil end)
+      old["ENTITY::GET_ENTITY_HEADING"] = N["ENTITY::GET_ENTITY_HEADING"][2]; N["ENTITY::GET_ENTITY_HEADING"][2] = function() return -math.pi / 2 + math.rad(now_off()) end
+      hunt({ guard = if how == "far" then 25 else 17, behind = true }); local at, x = now_off(), X.x; go(20)
+      for name, f in old do N[name][2] = f end
+      check(at < 60 and X.down and x > 14.2 and x < 16 and has("a step of 1.2 m towards them to turn") and not has("still not aimed at that guard"), string.format("the turn order does nothing: a step towards the guard turns them, %s: %.0f degrees off at the shot, %.1f m walked", how, at, x - 14))
+    end
+    local at = turner({ guard = 25, shopper = true, later = true, shop_x = 20, behind = true }, 0, 96); check(turned_away and has("steps to a place with a free line") and at < 60 and X.down and has("aiming already: true") and not has("aiming already: false"), string.format("after a step aside they turn to that guard before they shoot: %.0f degrees off at the shot", at))
+    at = turner({ guard = 25 }, 130); check(at < 60 and X.down and not has("aiming already: false"), string.format("turned away at first: a turn isn't stopped halfway: %.0f degrees off at the shot", at))
+    at = turner({ guard = 25, shopper = true, later = true, shop_x = 20, behind = true }, 0, 40); check(turned_away and X.down and not has("turning first"), "40 degrees off after a step aside: they aim at once, as before")
+    turner({ guard = 25, shopper = true, later = true, shop_x = 20, behind = true }, 0, 96, true); check(not X.fired_at and has("turned for 1.") and has("no aim after") and not has("turned off:"), "they don't turn at all: not waited for longer than a step can take to begin (1.5 seconds in game), and no shot from there")
+    hunt({ guard = 25, armed2 = true, shopper = true, two = true, shop_x = 1 }); check(X.fired_at and has("a guard with a gun out stands further off") and not has("turned off"), "the nearest guard comes first, also before one with a gun out")
     hunt({ guard = 25 }); go(20); check(X.glows == nil, "no glow while its switch is off")
     store_with({ guard = 25 }); MOD_MENU("glow", true); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; go(5); check(X.glow == true and X.glows > 3 and not X.fired_at, "the guard they are about to shoot glows, before the shot"); go(90); check(X.down and X.glow == false, "and no longer once he is down")
     store_with({ guard = 25 }); MOD_MENU("glow", true); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; go(5); order(5); check(X.glow == false and not X.down, "told to stop: the glow goes too"); MOD_MENU("glow", false)
     hunt({ guard = 25, yaw = 0 }); check(has("about to shoot a guard, on your right"), "you look north, that guard is east: the bar is on your right"); hunt({ guard = 25, yaw = 180 }); check(has("about to shoot a guard, on your left"), "you look south: on your left")
     local function room_of(o) store_with(o); MOD_MENU("glow", true); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; go(5) end
-    room_of({ guard = 25, armed = true, shopper = true, two = true, shop_x = 12 }); go(300); local shot = 0; for _, l in log do if string.find(l, "secure: guard shot", 1, true) then shot += 1 end end; check(X.down and shot == 1 and has("1 guards down") and has("1 left for you"), "two guards: one is for your partner, one for you: " .. shot); menu(true); check(ROB_ROW() == nil, "and asked again the other one is still yours"); menu(false)
-    room_of({ guard = 25, armed = true, shopper = true, two = true, shop_x = 12, third = -5 }); check(X.lit and X.lit[GUARD] and X.lit[SHOPPER] and not X.lit[THIRD] and not X.fired_at, "three guards: the two your partner chose glow, the third is yours"); order(5); check(X.lit and X.lit[GUARD] == false and X.lit[SHOPPER] == false, "told to stop: both glows go")
+    room_of({ guard = 25, shopper = true, two = true, shop_x = 1 }); go(300); local shot = 0; for _, l in log do if string.find(l, "secure: guard shot", 1, true) then shot += 1 end end; check(X.down and shot == 1 and has("1 guards down") and has("1 left for you"), "two guards: one is for your partner, one for you: " .. shot); menu(true); check(ROB_ROW() == nil, "and asked again the other one is still yours"); menu(false)
+    room_of({ guard = 25, shopper = true, two = true, shop_x = 29, third = -5 }); check(X.lit and X.lit[GUARD] and X.lit[SHOPPER] and not X.lit[THIRD] and not X.fired_at, "three guards: the two your partner chose glow, the third is yours"); order(5); check(X.lit and X.lit[GUARD] == false and X.lit[SHOPPER] == false, "told to stop: both glows go")
+    room_of({ guard = 25, shopper = true, two = true, shop_x = 28, third = 5 }); check(X.lit and X.lit[GUARD] and X.lit[SHOPPER] and not X.lit[THIRD] and has("at most 3.0 m from each other"), "two guards 3 m from each other and one alone, who is nearer: your partner takes the two"); order(5)
+    room_of({ guard = 25, shopper = true, two = true, shop_x = 30.1, third = 10 }); check(X.lit and X.lit[GUARD] and X.lit[SHOPPER] and not X.lit[THIRD] and has("at most 5.1 m from each other"), "two guards 5.1 m from each other and one alone right next to your partner: the two all the same"); order(5)
+    room_of({ guard = 16, shopper = true, two = true, shop_x = 35.5, third = 26 }); check(X.lit and X.lit[GUARD] and X.lit[THIRD] and not X.lit[SHOPPER], "two groups about as close together: the one nearer to your partner"); order(5)
+    room_of({ guard = 25, shopper = true, two = true, shop_x = 2, third = 37 }); check(X.lit and X.lit[GUARD] and X.lit[THIRD] and not X.lit[SHOPPER] and has("at most 12.0 m from each other"), "three guards far apart: the nearest, then the one with the shortest way from him"); order(5)
+    hunt({ guard = 25, shopper = true, later = true, shop_x = 20, narrow = true }); go(30); check(has("no place with a free line: 80 looked at") and has("track: 0.0 P0.0,0.0,") and has("G1*!:11.0,0.5") and has("C2:6.0,0.0") and has("track high: 0.0,0.0"), "the log says why there is no free place, and where everyone and the walls were")
     store_with({ guard = 25, other_room = true }); X.panel, X.tape = nil, nil; X.x = 14; go(200); menu(true); check(ROB_ROW() == nil, "a guard in another room of the store: not for this order"); menu(false)
-    hunt({ guard = 25, shopper = true, shop_x = 20 }); check(not X.fired_at and has("stands in the line of the shot") and has("that guard is left alone"), "a customer stays between them: no shot through anyone")
-    store_with({ guard = 25, shopper = true, shop_x = 20 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(90); local held = X.fired_at == nil; X.shop_x = 2; go(60); check(held and X.down, "out of the way: then the shot")
+    hunt({ guard = 25, shopper = true, shop_x = 17, behind = true }); check(X.fired_at and X.x > 16.7 and X.x < 20 and has("walks on, 11.0 m to that guard: someone in the line from here: true") and not has("stands in the line of the shot") and not has("steps to a place"), "a customer stands in the line on the way there: on past them, and only then the stop, with no second move: " .. X.x)
+    hunt({ guard = 25, shopper = true, shop_x = 23, behind = true }); check(has("about to shoot a guard") and has("someone stands in the line of the shot, waiting") and X.x >= 19.5 and X.x < 24, "they stay in the line all the way: no nearer than 5 m for it, then as before: " .. X.x)
+    store_with({ guard = 25, nook = { 11.5, 13 }, behind = true }); X.panel, X.tape = nil, nil; go(20); X.x = 9; order(0); for _ = 1, 300 do go(1); if X.fired_at then break end end; check(X.fired_at and X.x >= 13 and X.x < 16 and has("something in the way there: true") and not has("steps to a place"), "seen from here, but not from where they would come to a stand: on until both are free: " .. X.x)
+    hunt({ guard = 25, shopper = true, later = true, shop_x = 20, narrow = true }); go(500); check(not X.fired_at and has("stands in the line of the shot") and has("that guard is left alone"), "a customer stays between them and there is no way round: no shot through anyone")
+    store_with({ guard = 25, shopper = true, shop_x = 20, narrow = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(90); local held = X.fired_at == nil; X.shop_x = 2; go(60); check(held and X.down, "out of the way: then the shot")
     room_of({ guard = 25, focus = false }); go(1); local plain = #DRAWN; X.focus = true; go(1); check(#DRAWN < plain + 10, "focus mode: nothing of ours is drawn over the guard: " .. plain .. ", " .. #DRAWN)
-    room_of({ guard = 25, armed = true, shopper = true, two = true, shop_x = 12, third = -5 }); check(X.plain and X.plain[GUARD] and X.plain[SHOPPER] and not X.plain[THIRD], "the guards your partner chose lose the blue of focus mode, yours keeps it"); order(5); check(X.plain and X.plain[GUARD] == false and X.plain[SHOPPER] == false, "told to stop: they get it back")
+    room_of({ guard = 25, shopper = true, two = true, shop_x = 29, third = -5 }); check(X.plain and X.plain[GUARD] and X.plain[SHOPPER] and not X.plain[THIRD], "the guards your partner chose lose the blue of focus mode, yours keeps it"); order(5); check(X.plain and X.plain[GUARD] == false and X.plain[SHOPPER] == false, "told to stop: they get it back")
     room_of({ guard = 25 }); local off = X.plain and X.plain[GUARD]; go(200); check(off and X.down and X.plain[GUARD] == false, "down: he gets it back too")
     room_of({ guard = 25 }); MOD_MENU("glow", false); go(3); check(X.plain and X.plain[GUARD] == false, "the glow switched off: he gets it back")
     store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(60); check(X.plain == nil, "without the glow nobody loses it")
     store_with({ guard = 25 }); X.plain = { [GUARD] = true }; MOD_MENU("glow", true); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(60); order(5); check(X.plain[GUARD] == true, "someone the game itself left without it stays that way"); MOD_MENU("glow", false)
-    store_with({ guard = 25, shopper = true, shop_x = 20, blocked_los = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(260); check(string.find(list(), "fight", 1, true) == nil and not X.down and has("that guard is left alone"), "no fight either while someone stands between them: " .. list())
-    store_with({ guard = 25, shopper = true, shop_x = 2, blocked_los = true, no_shot = 2 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 200 do go(1); if string.find(list(), "fight", 1, true) then break end end; X.shop_x = 20; go(8); check(has("someone came into the line, out of the fight") and string.find(list(), "fight clear", 1, true) ~= nil and not X.down, "someone walks in between during that fight: it stops: " .. list())
-    store_with({ guard = 25, shopper = true, shop_x = 20 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 200 do go(1); if has("stands in the line of the shot") then break end end; go(80); X.no_shot = 2; X.blocked_los = true; X.shop_x = 2; go(4); X.blocked_los = nil; go(1); X.shop_x = 20; go(80); local still = not has("that guard is left alone"); X.no_shot = nil; X.shop_x = 2; go(60); check(still and X.down, "the line was free for a moment: the wait begins anew, and then the shot")
+    room_of({ guard = 25, focus = true, blue = { [GUARD] = 0xFF00 } }); check(X.plain and X.plain[GUARD] and X.blue[GUARD] == 0, "already in focus mode when you order: the blue he has goes off as well"); X.blue[GUARD] = 0xAB00; go(1); check(X.blue[GUARD] == 0, "and when something colours him again, it goes off again"); go(3); check(has("0000AB00"), "the log says which colour that was")
+    room_of({ guard = 25 }); local once = X.wiped; go(5); check(once == 1 and X.wiped == 1, "nothing colours him: his colour is left alone after the first time")
+    room_of({ guard = 25, shopper = true, two = true, shop_x = 29, third = -5, focus = true }); local always, low, high = true, 9, 0; for _ = 1, 30 do go(1); local p = X.pink and X.pink[GUARD]; always = always and p ~= nil and X.pink[SHOPPER] == p and X.slot == NOW_TICK(); low, high = math.min(low, p or 9), math.max(high, p or 0) end; check(always and not (X.pink and X.pink[THIRD]), "focus mode: it paints the chosen guards pink itself, in every frame, and not yours"); check(high > low * 1.5, string.format("and it breathes: %.2f to %.2f", low, high)); check(not has("coloured again"), "our own pink isn't taken for the blue")
+    room_of({ guard = 25, focus = true }); X.focus = false; go(2); check(X.pink and next(X.pink) == nil and X.lit[GUARD] and X.plain[GUARD], "out of focus mode: that paint is off, the normal glow stays"); local last = X.slot; go(5); check(last and X.slot == last, "and the game's colours are left alone"); X.focus = true; go(3); check(X.pink and X.pink[GUARD], "in again: pink again"); order(5); check(X.pink and next(X.pink) == nil and X.plain[GUARD] == false, "told to stop in focus mode: the paint goes, he is the game's again")
+    room_of({ guard = 25 }); check(X.pink == nil and X.slot == nil, "without focus mode nothing is painted")
+    store_with({ guard = 25, shopper = true, later = true, shop_x = 20, blocked_los = true, narrow = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(900); check(string.find(list(), "fight", 1, true) == nil and not X.down and has("that guard is left alone"), "no fight either while someone stands between them: " .. list())
+    store_with({ guard = 25, shopper = true, shop_x = 2, blocked_los = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 200 do go(1); if has("steps to a place with a clear line of sight") then break end end; X.shop_x = 20; X.blocked_los = nil; go(60); check(has("steps to a place with a clear line of sight") and not X.fired_at and not X.down, "someone walks in between during that step: no shot through them: " .. list())
+    store_with({ guard = 25, shopper = true, shop_x = 20, narrow = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 200 do go(1); if has("stands in the line of the shot") then break end end; go(80); X.no_shot = 2; X.blocked_los = true; X.shop_x = 2; go(4); X.blocked_los = nil; go(1); X.shop_x = 20; go(80); local still = not has("that guard is left alone"); X.no_shot = nil; X.shop_x = 2; go(60); check(still and X.down, "the line was free for a moment: the wait begins anew, and then the shot")
     store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(200); check(X.down and has("shots: your partner fired, by an order: true"), "a shot by an order is in the log"); go(60); X.shots = NOW_TICK(); go(8); check(has("shots: your partner fired, by an order: false"), "the log tells a shot of their own after the order from an ordered one")
-    hunt({ guard = 25, hits = true }); go(20); check(has("seen to hit: true"), "a hit is in the log as well")
+    hunt({ guard = 25, shopper = true, later = true, shop_x = 20, behind = true }); local dx, dy = 25 - X.x, 0.5 - X.y; local beside = math.abs((20 - X.x) * dy + X.y * dx) / math.sqrt(dx * dx + dy * dy); check(X.fired_at and beside > 0.45 and has("steps to a place with a free line"), string.format("a customer stays between them: a few steps aside, then the shot past them: at %.1f %.1f, %.2f m past", X.x, X.y, beside)); go(20); check(X.down and not has("that guard is left alone"), "and that guard is down")
+    store_with({ guard = 25, shopper = true, later = true, shop_x = 20, narrow = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("that guard again later") then break end end; local later = has("that guard again later") and not X.fired_at; X.shop_x = 2; go(120); check(later and X.down, "no way round and they stay: not written off, tried once more, and then the shot")
+    hunt({ guard = 25, no_draw = 2 }); go(20); check(X.down and has("no gun in their hands") and not has("that guard is left alone"), "the gun comes out too late: not written off either, tried once more"); store_with({ guard = 25, no_draw = 99 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); go(300); check(not X.fired_at and has("that guard is left alone") and has("secure: over"), "it never comes out: over after the second time")
+    store_with({ guard = 32 }); X.panel, X.tape = nil, nil; go(1300); X.x = 14; order(0); go(3); check(not has("no clear line to that guard"), "a guard too far to shoot from here, the mod runs longer than 40 seconds: not dropped at once"); for _ = 1, 600 do go(1); if X.down then break end end; check(X.down and not has("no clear line to that guard"), "they walk closer and shoot: from " .. tostring(X.x))
+    store_with({ guard = 32 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); local gone; for i = 1, 1320 do X.x = 14; go(1); if has("no clear line to that guard") then gone = i / 30; break end end; check(gone and gone > 38 and gone < 42 and not X.fired_at, "no way to get closer: only dropped after 40 seconds: " .. tostring(gone))
+    hunt({ guard = 25 }); go(20); check(has("seen to hit: true"), "a hit is in the log as well")
     hunt({ guard = 25, low = true }); check(X.aimed == "hand", "legs behind a counter: the hand: " .. tostring(X.aimed))
+    hunt({ guard = 25, cover = { [-45] = true } }); check(X.aimed == "foot", "knees covered: a foot, a leg hurts more than an arm: " .. tostring(X.aimed)); hunt({ guard = 25, cover = { [-45] = true, [-90] = true } }); check(X.aimed == "hand", "feet as well: a hand: " .. tostring(X.aimed)); hunt({ guard = 25, cover = { [-45] = true, [-90] = true, [0] = true } }); check(X.aimed == "elbow", "hands as well: an elbow: " .. tostring(X.aimed)); hunt({ guard = 25, cover = { [0] = true, [25] = true, [-45] = true } }); check(X.aimed == "foot", "only the feet free: a foot: " .. tostring(X.aimed))
     hunt({ guard = 25, no_bones = true }); check(X.aimed == "0.00 0.00 -0.50", "no such parts in the game's answer: knee height, never the middle: " .. tostring(X.aimed))
-    store_with({ guard = 25, blocked_los = true, no_shot = 2 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("moving around to take the shot") then break end end; go(20); X.blocked_los, X.no_shot = nil, nil; go(90)
-    check(X.aimed == "knee" and X.down and string.find(list(), "fight clear aim shoot clear wound", 1, true) ~= nil and has("the line is clear now"), "had to move around: once the line is clear it is this guard, at the knee, not whoever the fight picks: " .. tostring(X.aimed) .. ", " .. list())
-    store_with({ guard = 25, quits = true }); X.panel, X.tape = nil, nil; go(20); menu(true); check(ROB_ROW() == nil, "one who gave up: nobody to take out"); menu(false)
-    store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; X.quits = true; go(120); check(not X.fired_at and not X.down and X.safe == false and has("that guard gave up, no shot") and has("0 guards down, 1 gave up"), "gives up when a gun comes out: no shot: " .. list())
+    store_with({ guard = 25, blocked_los = true }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("steps to a place with a clear line of sight") then break end end; go(20); X.blocked_los = nil; go(90)
+    check(X.aimed == "knee" and X.down and string.find(list(), "clear aim shoot wound clear", 1, true) ~= nil and has("line free: true"), "had to step aside: once the line is clear it is this guard, at the knee: " .. tostring(X.aimed) .. ", " .. list())
+    store_with({ guard = 25, quits = true }); X.panel, X.tape = nil, nil; go(20); menu(true); check(ROB_ROW() ~= nil, "one who gave up: someone to take out all the same"); menu(false)
+    store_with({ guard = 25, runs = true }); X.panel, X.tape = nil, nil; go(20); menu(true); check(ROB_ROW() == nil, "one who runs: nobody to take out"); menu(false)
+    store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; X.quits = true; go(120); check(X.fired_at and X.down and X.aimed == "knee" and has("dead: false") and has("1 guards down, 0 got away"), "gives up when a gun comes out: wounded like the others: " .. list())
+    store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; X.runs = true; go(120); check(not X.fired_at and not X.down and X.safe == false and has("that guard runs or is cuffed, no shot") and has("0 guards down, 1 got away"), "runs when a gun comes out: no shot: " .. list())
+    for _, how in { "task", "list" } do
+      store_with({ guard = 25 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 300 do go(1); if has("secure: about to shoot a guard") then break end end; X.hands = { [GUARD] = how }; go(120)
+      check(X.fired_at and X.down and X.aimed == "knee" and has(", hands up: true, gave up: true") and has("1 guards down, 0 got away") and X.gun == nil, "puts their hands up (" .. how .. "): wounded like the others, and the order is over: " .. list())
+      store_with({ guard = 25, shopper = true, two = true, shop_x = 28, third = -5 }); X.panel, X.tape = nil, nil; go(20); X.x = 14; order(0); for _ = 1, 60 do go(1); if has("at most 3.0 m from each other") then break end end; X.hands = { [GUARD] = how }; go(200)
+      check(X.down and X.aimed == "knee" and has(", hands up: true, gave up: true") and has("shot, dead: false"), "one of two puts their hands up (" .. how .. "): not passed over, wounded first as the nearer one: " .. list())
+    end
+    store_with({ guard = 25, shopper = true, two = true, shop_x = 28, third = -5 }); X.panel, X.tape = nil, nil; go(20); X.x = 45; order(0); for _ = 1, 60 do go(1); if has("at most 3.0 m from each other") then break end end; X.runs = SHOPPER; go(30); X.x = 14; go(200)
+    check(X.down and has("1 guards down, 1 got away"), "the first of two runs: on to the next, who is shot: " .. list())
+    store_with({ guard = 25 }); X.panel, X.tape = nil, nil; X.hands = {}; go(20); X.x = 14; order(0); go(200); check(X.down and has("your partner has a gun in their hands, while") and has(", hands up: false, gave up: false, tasks 2F 30"), "someone who does other things is shot as before, and the log says what they do and what is in your partner's hands")
+    -- every guard is in the log: in a crowd, and the ones left for you
+    local crowd = {}; for i = 1, 25 do crowd[id(214 + i)] = true end
+    store_with({ guard = 25, shopper = true, two = true, shop_x = 28, third = -5, crowd = crowd }); X.panel, X.tape = nil, nil; X.hands = {}; go(20); X.x = 45; order(0); go(10); X.hands = { [THIRD] = "task" }; go(30)
+    local theirs, yours = 0, 0; for _, l in log do if string.find(l, "secure: guard G%d+ %(your partner's%), hands up") then theirs += 1 elseif string.find(l, "secure: guard G%d+ %(yours%), hands up: true, gave up: true") then yours += 1 end end
+    check(theirs >= 2 and yours == 1 and has("gun out: false, down: false"), "in a crowd every guard is in the log, also the one left for you: " .. theirs .. ", " .. yours); X.crowd = nil; go(60)
+    -- the live map
+    local head, wrote = N["ENTITY::GET_ENTITY_HEADING"][2], nil; N["ENTITY::GET_ENTITY_HEADING"][2] = function() return 0 end
+    store_with({ guard = 6, shopper = true }); SAVED_FILE = nil; go(60); check(SAVED_FILE == nil, "live map: off until it is turned on, nothing is written")
+    do -- the layout of a store, saved once
+      local probe, most, rays = N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"][2], 0, 0
+      N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"][2] = function(...) rays += 1; return probe(...) end
+      local function many(text, part) local _, n = string.gsub(text, part, ""); return n end
+      local function list_of(text, name) return string.match(text, '"' .. name .. '":%[(.-)%]%]') or "" end
+      store_with({ guard = 6, shopper = true, wall = true, locked = true }); SAVED_FILE = nil; go(60); check(SAVED_FILE == nil and not has("layout:") and not has("snap"), "store layouts: off until it is turned on")
+      MOD_MENU("layouts", true); go(5); for _ = 1, 3000 do rays = 0; go(1); most = math.max(most, rays); if SAVED_FILE then break end end; go(5); local w = SAVED_FILE or ""
+      check(has("layout:") and has(" saved: ") and string.find(w, '{"format":1,', 1, true) == 1 and string.sub(w, -3) == "]}\n", "store layouts: saved by itself: " .. string.sub(w, 1, 300))
+      check(string.find(w, "[7,0,8.000,0.000,1.200]", 1, true) ~= nil and string.find(w, "[3,0,8.000,2.000,1.200]", 1, true) ~= nil, "the alarm and the recorder are in it")
+      check(string.find(list_of(w, "doors"), ",1,0.00,", 1, true) ~= nil, "the door too, and that it is locked: " .. list_of(w, "doors"))
+      local near, back = 0, 0; for x in string.gmatch(list_of(w, "cells"), "%[(%-?%d+),") do if 8 + tonumber(x) * 0.5 < 5 then near += 1 else back += 1 end end
+      check(near > 100 and back > 30, "the floor on both sides of the locked door: " .. near .. ", " .. back)
+      check(many(list_of(w, "walls"), "%[5%.00,") > 20 and many(list_of(w, "walls"), "%[8%.10,") > 5, "and the walls: " .. many(list_of(w, "walls"), "%[5%.00,"))
+      check(most > 5 and most <= 30, "a few rays in every tick: " .. most); check(list() == "", "nobody is told to do anything: " .. list())
+      SAVED_FILE = nil; go(300); check(SAVED_FILE == nil, "once is enough")
+      store_with({ guard = 6, shopper = true }); MOD_MENU("layouts", true); order(20); check(has("snap: an order, site") and has("snap doors:") and has("snap people:") and has(" G"), "where everyone is at an order is in the log")
+      MOD_MENU("layouts", false); go(5); MOD_MENU("layouts", true); MOD_MENU("debugging", false); SAVED_FILE = nil; go(1500); check(SAVED_FILE == nil and store.layouts == true, "Debugging off: no layouts either, its own switch stays"); MOD_MENU("debugging", true)
+      store_with({}); MOD_MENU("layouts", false); MOD_MENU("layouts", true); go(70); X.me = 90; SAVED_FILE = nil; go(10); check(has("not finished, you left") and SAVED_FILE == nil, "you leave in the middle of it: nothing half is saved")
+      check(not has("turned off:"), "and it never stops working"); MOD_MENU("layouts", false); go(5); SAVED_FILE = nil
+      N["SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE"][2] = probe; store_with({ guard = 6, shopper = true })
+    end
+    X.hands = { [GUARD] = "task" }; X.armed = true; MOD_MENU("map", true); go(60); wrote = SAVED_FILE or ""
+    check(string.find(wrote, '"me":[0.00,0.00,1.00,0],"p":[0.00,0.00,1.00,0]', 1, true) ~= nil and string.find(wrote, "%[%d+,1,6.00,0.50,0.00,24%]") ~= nil and string.find(wrote, "%[%d+,0,2.00,0.00,0.00,0%]") ~= nil, "live map: you, your partner, a guard with a gun and their hands up, and someone else: " .. string.sub(wrote, 1, 400))
+    local _, rows = string.gsub(wrote, '"far":%[', ""); local far = string.match(wrote, '"far":%[([^%]]*)%]') or ""; local _, commas = string.gsub(far, ",", "")
+    check(rows == 4 and commas == 63 and string.find(far, "[1-9]") ~= nil, "live map: the walls around both, high up and low down: " .. rows .. ", " .. far)
+    X.thing = true; go(60); check(string.find(SAVED_FILE or "", "[,%[]%-78[,%]]") ~= nil and not string.find(SAVED_FILE or "", "-100", 1, true), "live map: a thing is told from a wall"); X.car = true; go(60); check(string.find(SAVED_FILE or "", "[,%[]%-10078[,%]]") ~= nil and not string.find(SAVED_FILE or "", "[,%[]%-78[,%]]"), "live map: and a vehicle from a thing, so it isn't remembered"); X.thing, X.car = nil, nil; go(60)
+    check(has(", hands up: true, gave up: true") and list() == "", "live map: what a guard does is in the log without an order too, and nobody is told anything: " .. list())
+    W.cut = true; go(60); check(string.find(SAVED_FILE or "", '"wait":"a cutscene"', 1, true) ~= nil, "live map: waits in a cutscene"); W.cut = false; go(60); check(string.find(SAVED_FILE or "", '"people"', 1, true) ~= nil, "and goes on after it")
+    MOD_MENU("map", false); go(5); check(string.find(SAVED_FILE or "", '"wait":"off"', 1, true) ~= nil, "live map: off again"); SAVED_FILE = nil; go(60); check(SAVED_FILE == nil and not has("turned off:"), "and then nothing is written")
+    MOD_MENU("map", true); go(30); MOD_MENU("debugging", false); go(5); check(string.find(SAVED_FILE or "", '"wait":"off"', 1, true) ~= nil and store.map == true, "Debugging off: the live map stops, its own switch stays"); SAVED_FILE = nil; go(60); check(SAVED_FILE == nil, "and nothing is written"); MOD_MENU("debugging", true); go(30); check(SAVED_FILE ~= nil, "on again: it goes on"); MOD_MENU("map", false); go(5); SAVED_FILE = nil
+    N["ENTITY::GET_ENTITY_HEADING"][2] = head
   end
   do -- one door, and nothing else
     local function door() menu(true); crims(go, "SQUARE"); menu(false) end
     store_with(); menu(true); crims(go, "SQUARE"); menu(false); go(900); check(list() == "walk4 clear snapgun unlock clear clear" and X.locked == false and X.panel == 0 and X.tape == 0 and has("over after") and has("the door is unlocked") and X.deaf == false, "the door you want open: that one, and no more: " .. list())
     store_with({ guard = 3 }); door(); go(900); check(not string.find(list(), "draw", 1, true) and X.locked == false, "nobody is shot at for it: " .. list())
-    store_with({ leaves = true }); door(); go(600); check(X.locked and select(2, string.gsub(list(), "snapgun", "")) > 1, "only with the prompt"); door(); go(5); check(has("you told them to stop"), "and the same row stops it")
+    store_with({ leaves = true }); door(); go(600); check(X.locked and select(2, string.gsub(list(), "snapgun", "")) == 1 and has("you left the lock") and SHOWN == "You left the lock, your partner stops" and X.deaf == false, "only with the prompt: leaving it stops them, and you are told: " .. list())
+    do -- your own gun: quiet while the prompt is on your screen, and only then
+      local hits = {}; local function quiet() QUIET = nil; go(1); return QUIET ~= nil end
+      store_with({ prompt = 9999 }); check(not quiet(), "no lock: your gun works"); door(); go(20); local walking = quiet(); go(280); check(not walking and quiet(), "on their way to the door your gun works, at the lock it is quiet")
+      local all = true; for _ = 1, 40 do all = all and quiet() end; check(all, "every frame, or a shot gets through")
+      W.buttons.RT = true; go(10); W.buttons.RT = nil; go(10); W.buttons.RT = true; go(3); X.doing = nil; for _ = 1, 60 do go(1); if has("secure: over") then break end end; check(has("you left the lock") and quiet(), "the prompt gone with the trigger still down: no shot from that"); W.buttons.RT = nil; go(2); check(not quiet() and has("lock: your gun was kept quiet for") and has("you pulled the trigger 2 times"), "let go: it works again, and the log says how often it was pulled")
+      store_with({ prompt = 9999 }); door(); go(300); W.buttons.RT = true; go(3); X.doing = nil; go(120); check(has("secure: over") and not quiet(), "held for longer: it shoots after a second, there can be a fight"); W.buttons.RT = nil
+      store_with({ leaves = true }); door(); go(600); check(has("you left the lock") and not quiet(), "you left the lock: it works again")
+      store_with(); door(); go(900); check(not X.locked and not quiet(), "the lock open: it works again")
+      store_with({ unseen = true, first_no = true }); door(); go(5); check(not quiet(), "nothing of a prompt yet: it works")
+    end
+    store_with({ prompt = 9999 }); door(); go(600); check(X.locked and not has("secure: over"), "the prompt still on your screen: they stay at it, however long it takes"); door(); go(5); check(has("you told them to stop"), "and the same row stops it")
     store_with({ locked = false }); door(); go(60); check(list() == "" and not has("one door ordered"), "no locked door: no such order: " .. list())
     store_with({ stuck = true }); door(); go(2000); check(has("from the other side of the door") and has("can't get to that door"), "they don't get there: the other side, then over")
+  end
+  do -- a sticky bomb on a door that only opens with explosives: yours, put there by your partner, blown by you
+    local DICT, MODEL, SPEC, AMMO = 0x3A3F365D, nil, 636149820, 0xF84B15C2
+    local before = PROMPT_MEMORY; PROMPT_MEMORY = function(a, size) if a == 0x660000034 then local b = buffer.create(size); buffer.writeu32(b, 0, DOOR_FLAGS); return b end; if a == 0x66100009C or a == 0x662000050 or a == 0x66200100D then local b = buffer.create(size); if size == 8 then buffer.writeu32(b, 0, 0x62001000); buffer.writeu32(b, 4, 6) elseif size == 1 then buffer.writeu8(b, 0, DOOR_SORT) else buffer.writeu32(b, 0, 7) end; return b end; return before(a, size) end
+    local kept = {}; local function P(name, sig, f) kept[name] = N[name] or false; local old = N[name] and N[name][2]; N[name] = { if N[name] then N[name][1] else sig, function(...) return f(old, ...) end } end
+    P("STREAMING::HAS_ANIM_DICT_LOADED", "", function(old, d) if d == DICT then return X.moves == true end; return old(d) end)
+    P("STREAMING::REQUEST_ANIM_DICT", "", function(old, d) if d == DICT then X.moves = not X.no_moves; return end; return old(d) end)
+    P("STREAMING::HAS_MODEL_LOADED", "", function(old, m) if X.no_model then return false end; if m == 0xD4C46F6C then X.asked_at = X.asked_at or X.x; if X.no_yours then return false end end; return old(m) end)
+    P("STREAMING::IS_MODEL_VALID", "u64->b", function() return not (X and X.unknown) end)
+    P("ENTITY::ATTACH_ENTITY_TO_ENTITY", "", function(old, o, p, bone, at, ...) assert(p == PA and bone == 42 and W.prop_bone_hash == 0x81D2D8BE, "in the right hand"); X.held_turn = { string.unpack("<fff", (...)) }; X.in_hand, X.held_at = true, string.unpack("<f", at); did("bomb_out"); return old(o, p, bone, at, ...) end)
+    P("OBJECT::DELETE_OBJECT", "", function(old) assert(X.in_hand or X.fixed, "only the one in their hand or on the door"); did(if X.in_hand then "hand_empty" else "door_empty"); X.in_hand, X.fixed = nil, nil end)
+    P("ENTITY::DETACH_ENTITY", "h,b,b->", function(_, o) assert(o == id(0x55) and X.in_hand); X.in_hand, X.fixed = nil, {}; did("fixed"); X.touch = if X.pressed_at then (NOW_TICK() - X.pressed_at) / 30 else nil end)
+    P("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", function(old, o, on) if o ~= id(0x55) then return old(o, on) end; X.fixed.still = on end)
+    P("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", function(old, o, ...) if o ~= id(0x55) then return old(o, ...) end end)
+    P("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "", function(old, o, to, ...) if o ~= id(0x55) then return old(o, to, ...) end; X.fixed.at = { string.unpack("<fff", to) } end)
+    P("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", function(_, o, r, order) assert(o == id(0x55) and order == 2); X.fixed.turn = { string.unpack("<fff", r) } end)
+    P("ENTITY::GET_ENTITY_COORDS", "", function(old, h, ...) if h ~= id(0x55) then return old(h, ...) end; if X.fixed then return unpack(X.fixed.at) end; return X.x + (if X.x < 5 then 0.55 else -0.55), 0.04, 1.02 end)
+    P("FIRE::ADD_OWNED_EXPLOSION", "h,v3,i32,f32,b,b,f32->", function(_, by, at, kind, much, heard, unseen) local x, y = string.unpack("<ff", at); assert(by == ME and kind == 1 and heard and not unseen, "yours, a sticky bomb"); X.blasts = X.blasts or {}; table.insert(X.blasts, math.round(much * 10) / 10); assert(math.abs(x - 5) < 0.2 and x < 5 and math.abs(y) < 0.2, "at the door, on their side: " .. x .. " " .. y); did("blown"); if not X.strong and much > (X.needs or 0) then DOOR_FLAGS = 0x1280100; X.locked = false end end)
+    P("FIRE::IS_EXPLOSION_IN_SPHERE", "i32,v3,f32->b", function() return true end)
+    P("ENTITY::DOES_ENTITY_EXIST", "", function(old, h) if h == id(0x55) then return X.in_hand == true or X.fixed ~= nil end; return old(h) end)
+    P("TASK::PLAY_ENTITY_SCRIPTED_ANIM", "", function(old, p, b) if buffer.readu32(b, 8) ~= DICT then return old(p, b) end; assert(p == PA and buffer.readu32(b, 0x38) == 0 and X.turned, "once, facing the door"); local c = buffer.readu32(b, 12); if c == 0x686179DD then did("takes") else assert(c == 0x2B8B613A); did("presses"); X.pressed_at = NOW_TICK() end end)
+    P("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", function(_, h, a) assert(h == ME and a == AMMO); return X.bombs or 0 end)
+    P("WEAPON::SET_PED_AMMO_BY_TYPE", "h,u32,i32,u32->", function(_, h, a, n, why) assert(h == ME and a == AMMO); if why == 0x4EB1D11A then assert(n == X.bombs + 1); did("back") else assert(why == 0x8C646009 and n == X.bombs - 1 and not X.in_hand, "only when it is there"); did("paid") end; X.bombs = n end)
+    P("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY", "v3,v3,i32,b,u32,h,b,f32,b,h,h->", function() error("no shot: that makes no bomb") end)
+    P("MISC::IS_PROJECTILE_TYPE_WITHIN_DISTANCE", "v3,u32,f32,b->b", function(_, at, w, r) assert(w == SPEC); return X.old_bomb == true end)
+    P("MISC::GET_COORDS_OF_PROJECTILE_TYPE_WITHIN_DISTANCE", "h,u32,f32,buf,b,b->b", function() return false end)
+    -- the last step and the turn: they stop short of it, looking 70 degrees past the door, and turn 60 degrees a second
+    local off = function() local o = X.askew or 70; if X.squared then return 0 end; if X.turn_at and not X.stiff then o = math.max(0, o - (NOW_TICK() - X.turn_at) * 2) end; return o end
+    P("TASK::TASK_GO_STRAIGHT_TO_COORD", "", function(_, p, a, b) local t = buffer.create(8); buffer.writestring(t, 0, string.pack("<I8", tonumber(a) or 0)); assert(p == PA); X.last_step = NOW_TICK(); X.to = { if X.x < 5 then 4.4 else 5.6, 0 } end)
+    P("TASK::TASK_TURN_PED_TO_FACE_COORD", "", function(old, p, at, ...) if p == PA and X.last_step and not X.turn_at then local x, y = string.unpack("<ff", at); assert((x > 5) == (X.x < 5) and math.abs(x - X.x) > 3 and math.abs(y - X.y) < 0.05, "square to the door, through it"); X.turn_at = NOW_TICK() end; return old(p, at, ...) end)
+    P("ENTITY::SET_ENTITY_HEADING", "h,f32->", function(_, p, h) assert(p == PA and X.turn_at and math.abs(h + math.pi / 2) < 0.01); X.squared = true end)
+    P("ENTITY::GET_ENTITY_HEADING", "", function(old, h) if not X.bombs then return old(h) end; return (if X.x < 5 then -math.pi / 2 else math.pi / 2) + math.rad(off()) end)
+    P("TASK::PLAY_ENTITY_SCRIPTED_ANIM", "", function(old, p, b) if buffer.readu32(b, 8) == DICT and not X.began_off then X.began_off, X.began_x, X.began_y = off(), X.x, X.y end; return old(p, b) end)
+    P("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE", "h,i32->v3", function(_, h, bone) return 1, 2, 3 end)
+    P("ENTITY::_GET_WORLD_ROTATION_OF_ENTITY_BONE", "h,i32,b,i32->v3", function(_, h, bone, _, order) assert(order == 2); return 0.1, 0.2, 0.3 end)
+    P("ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", function(_, h, order) assert(order == 2); return 0.4, 0.5, 0.6 end)
+    local function bombs_with(o) store_with(o); MOD_MENU("plant", true); go(5) end
+    local function row() return AVAILABLE({ "UNLOCK THE DOOR", "PLANT A STICKY BOMB", "LEAVE THE DOOR", "BLOW THE BOMB" }) end
+    local function door() menu(true); local r = row(); crims(go, "SQUARE"); menu(false); return r end
+    DOOR_FLAGS, DOOR_SORT = 0x1000101, 1; bombs_with({ bombs = 3 }); local r = door(); go(600)
+    check(r == "PLANT A STICKY BOMB" and list() == "walk4 clear bomb_out takes presses fixed paid clear", "a door for explosives: your partner takes a bomb out and presses it on: " .. tostring(r) .. ", " .. list())
+    check(X.bombs == 2 and has("The bomb is on the door") and X.locked and X.deaf == false and X.noguns == false and not X.in_hand, "one of yours is gone, the door waits for you to blow it, nothing is left in their hand: " .. tostring(X.bombs))
+    check(X.touch and X.touch > 0.26 and X.touch < 0.45, "it is there as their hand touches the door: " .. tostring(X.touch))
+    check(X.began_off and X.began_off <= 6 and has("plant: facing the door after"), "they face the door before they take it out: " .. tostring(X.began_off) .. " degrees off")
+    check(X.began_x and math.abs(X.began_x - 4.4) < 0.13 and math.abs(X.began_y) < 0.13, "from its middle, as far as a hand reaches: " .. tostring(X.began_x) .. ", " .. tostring(X.began_y))
+    check(X.held_at and math.abs(X.held_at + 0.008) < 0.001 and has("the same as yours"), "it is the bomb you carry, in the middle of their hand: " .. tostring(X.held_at))
+    local f = X.fixed or {}; check(f.still and f.at and math.abs(f.at[1] - 4.96) < 0.03 and math.abs(f.at[2] - 0.04) < 0.01 and math.abs(f.at[3] - 1.02) < 0.01, "it stays on the door, flat on it, where their hand was: " .. (if f.at then table.concat(f.at, " ") else "no"))
+    -- a turn is Rz * Rx * Ry. The bomb lies on its back: its back is -z, its top +z
+    local function turned(r, v) local x, y, z = v[1], v[2], v[3]; local c, s = math.cos(r[2]), math.sin(r[2]); x, z = c * x + s * z, c * z - s * x; c, s = math.cos(r[1]), math.sin(r[1]); y, z = c * y - s * z, s * y + c * z; c, s = math.cos(r[3]), math.sin(r[3]); return { c * x - s * y, s * x + c * y, z } end
+    local function same(a, b) return math.abs(a[1] - b[1]) + math.abs(a[2] - b[2]) + math.abs(a[3] - b[3]) < 0.01 end
+    local back, long = turned(f.turn or { 0, 0, 0 }, { 0, 0, -1 }), turned(f.turn or { 0, 0, 0 }, { 1, 0, 0 }); check(same(back, { 1, 0, 0 }) and math.abs(long[3]) < 0.01, "its flat back is to the door, not to the floor, and it lies level: " .. table.concat(back, " "))
+    check(X.held_turn and same(X.held_turn, { 0.1961, -1.3025, 1.7779 }), "in their hand as well: turned with its back to the door as the hand gets there")
+    check(X.asked_at and X.asked_at < 4 and has("the model of your bomb is there after"), "your own bomb is asked for from the order on, while they walk: " .. tostring(X.asked_at))
+    go(3000); check(X.fixed and X.locked and not string.find(list(), "blown", 1, true), "it never goes off by itself"); menu(true); check(row() == "BLOW THE BOMB", "the row now blows it: " .. tostring(row())); menu(false)
+    X.me, X.x = 4, 4.4; door(); go(90); check(string.find(list(), "door_empty blown", 1, true) ~= nil and not X.locked and has("The door is open") and X.bombs == 2, "it goes off, as yours, however near the two of you are, and the door is open: " .. list())
+    go(300); check(select(2, string.gsub(list(), "blown", "")) == 1, "only once"); menu(true); check(row() ~= "BLOW THE BOMB", "and the row is gone"); menu(false); DOOR_FLAGS = 0x1000101
+    local function planted(o) o.bombs = 3; bombs_with(o); door(); go(600); return X.fixed and X.bombs == 2 end
+    check(planted({}), "on the door"); X.me, X.x = -6, -6; door(); go(90); check(X.blasts and table.concat(X.blasts, " ") == "0.2" and not X.locked, "a weak one opens it: no more than that: " .. (if X.blasts then table.concat(X.blasts, " ") else "none")); DOOR_FLAGS = 0x1000101
+    check(planted({ needs = 0.3 }), "on the door"); X.me, X.x = -6, -6; door(); go(120); check(X.blasts and table.concat(X.blasts, " ") == "0.2 0.5" and not X.locked and has("still shut after explosion 1") and has("The door is open"), "it needs more: a stronger one after it, and then no more: " .. (if X.blasts then table.concat(X.blasts, " ") else "none")); DOOR_FLAGS = 0x1000101
+    -- your own detonate button
+    local function tap(n) W.buttons.DPAD_RIGHT = true; go(n or 4); W.buttons.DPAD_RIGHT = nil; go(10) end
+    local function blown() return string.find(list(), "blown", 1, true) ~= nil end
+    check(planted({}), "on the door"); check(has("press right on the D-pad"), "it says which button"); X.me, X.x = 4, 4.4; tap(); check(blown(), "right on the D-pad next to it: it goes off"); go(90); DOOR_FLAGS = 0x1000101
+    check(planted({}), "on the door"); X.me, X.x = -6, -6; tap(30); check(not blown(), "held for a second, as for the partner menu: nothing"); menu(true); menu(false); go(60); check(not blown(), "the partner menu opened and closed: nothing")
+    MENU_IS_OPEN = 1; tap(); MENU_IS_OPEN = 0; check(not blown() and has("the mod menu is open"), "in the mod menu: nothing")
+    W.partner_phone = true; tap(); W.partner_phone = nil; check(not blown() and has("your phone is out"), "with your phone out: nothing")
+    W.incar[ME] = true; W.buttons.DPAD_RIGHT = true; go(4); W.buttons.DPAD_RIGHT = nil; go(2); W.incar[ME] = nil; go(5); check(not blown() and has("you are in a vehicle"), "in a car: nothing")
+    W.actions = { INPUT_DETONATE = true }; go(5); W.actions = nil; go(5); check(not blown(), "the key for it doesn't count while you use the controller")
+    tap(); go(80); check(blown() and not X.locked and has("your detonate button, right on the D-pad") and has("The door is open"), "a short press from far enough: it goes off: " .. list()); DOOR_FLAGS = 0x1000101
+    tap(); go(40); check(select(2, string.gsub(list(), "blown", "")) == 1, "pressed again with no bomb there: nothing")
+    check(planted({}), "on the door"); X.me, X.x = -6, -6; W.keys.W = true; go(10); tap(); check(not blown(), "on the keyboard the button of the controller doesn't count"); W.actions = { INPUT_DETONATE = true }; go(3); W.actions = nil; go(80); W.keys.W = nil; check(blown() and has("your detonate button, the game's key"), "the game's own key for it does: " .. list()); go(30); DOOR_FLAGS = 0x1000101
+    -- your own bomb doesn't load
+    check(planted({ no_yours = true }), "on the door"); check(has("the one of the gun shop: yours is known true, there false") and X.held_at and math.abs(X.held_at + 0.014) < 0.001 and math.abs(X.fixed.at[1] - 5) < 0.001, "it doesn't load: the one of the gun shop, flat on the door, and the log says why: " .. tostring(X.held_at) .. " " .. tostring(X.fixed.at and X.fixed.at[1]) .. " " .. tostring(has("the one of the gun shop")) .. " " .. tostring(has("there false")))
+    check(planted({ unknown = true }), "on the door"); check(has("the game knows it false") and has("yours is known false, there false"), "the game doesn't know it: the same, without waiting")
+    check(planted({ strong = true }), "on the door"); X.me, X.x = -6, -6; door(); go(150); check(X.blasts and table.concat(X.blasts, " ") == "0.2 0.5 1", "stronger each time, three at most"); check(has("The door stayed shut"), "it doesn't open the door: that is said")
+    check(planted({}), "on the door"); X.locked = false; go(60); check(not X.fixed and X.bombs == 3 and has("you get your bomb back"), "opened another way: the bomb comes off, back to you: " .. list())
+    check(planted({}), "on the door"); MOD_MENU("plant", false); go(20); check(not X.fixed and X.bombs == 3, "switched off: the same: " .. list())
+    check(planted({}), "on the door"); X.me = 200; go(20); check(not X.fixed and X.bombs == 3 and has("you are far away"), "you leave: the same: " .. list())
+    check(planted({}), "on the door"); X.fixed = nil; go(20); check(X.bombs == 3 and has("it is gone"), "the thing vanishes: the same: " .. list()); menu(true); check(row() == "PLANT A STICKY BOMB", "and it can be done again"); menu(false)
+    bombs_with({ bombs = 3, stiff = true }); door(); go(600); check(X.squared and X.bombs == 2 and X.began_off == 0 and has("the rest was set"), "they don't turn: set after a while, as at a car door: " .. list())
+    bombs_with({ bombs = 0 }); door(); go(100); check(list() == "" and has("no sticky bomb for that door") and not has("one door ordered"), "you have none: nobody goes there: " .. list())
+    bombs_with({ bombs = 2, old_bomb = true }); door(); go(100); check(list() == "" and has("a bomb on that door already") and X.bombs == 2, "one is on it already: not another: " .. list())
+    bombs_with({ bombs = 2, no_model = true, no_moves = true }); door(); go(600); check(string.find(list(), "clear paid", 1, true) ~= nil and X.bombs == 1, "without the model and the moves it still works, after a while: " .. list()); X.me, X.x = -6, -6; door(); go(90); check(string.find(list(), "blown", 1, true) ~= nil and not X.locked, "and it can be blown: " .. list()); DOOR_FLAGS = 0x1000101
+    bombs_with({ bombs = 2 }); door(); for _ = 1, 300 do go(1); if X.in_hand then break end end; check(X.in_hand == true, "with it in their hand"); check(door() == "LEAVE THE DOOR", "the same row stops it"); go(60); check(not X.in_hand and X.bombs == 2 and not string.find(list(), "paid", 1, true) and not string.find(list(), "fixed", 1, true) and has("you told them to stop"), "called back before: the bomb goes from their hand, you keep yours: " .. list())
+    bombs_with({ bombs = 2 }); door(); for _ = 1, 300 do go(1); if X.in_hand then break end end; X.locked = false; go(60); check(X.bombs == 2 and not X.in_hand and has("no bomb needed"), "someone opened it meanwhile: no bomb: " .. list())
+    bombs_with({ bombs = 3 }); order(900); check(not string.find(list(), "bomb", 1, true) and not string.find(list(), "fixed", 1, true) and X.bombs == 3 and X.locked, "never by themselves on their way to the alarm: " .. list())
+    P("ENTITY::_GET_ENTITIES_NEAR_POINT", "", function(old, at, r, set, kind) local n = old(at, r, set, kind); if kind == 3 and X and X.in_hand then table.insert(X.set, id(0x55)); n += 1 end; return n end)
+    P("ENTITY::GET_ENTITY_MODEL", "", function(old, h) if h == id(0x55) then return "0xEA459C59D4C46F6C" end; return old(h) end)
+    P("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", function(_, a, b) assert(a == id(0x55) and b == PA); return X.in_hand == true end)
+    bombs_with({ bombs = 2 }); door(); for _ = 1, 300 do go(1); if X.in_hand then break end end; check(X.in_hand and store.order_runs == "yes", "in the middle of it"); start("keep settings"); go(20); check(not X.in_hand and X.bombs == 2 and has("a bomb was left in their hand"), "the mod was loaded anew just then: the bomb goes from their hand")
+    DOOR_FLAGS = 0x1000001; bombs_with({ bombs = 3 }); r = door(); go(100); check(r == "UNLOCK THE DOOR" and list() == "" and X.bombs == 3, "a vault: no bomb: " .. list())
+    DOOR_FLAGS = 0x1001CC3; bombs_with({ bombs = 3 }); r = door(); go(900); check(r == "UNLOCK THE DOOR" and string.find(list(), "snapgun", 1, true) ~= nil and X.bombs == 3, "a lock to pick: the snap gun, as before: " .. list())
+    DOOR_FLAGS = 0x1200101; bombs_with({ bombs = 3 }); r = door(); go(100); check(r ~= "PLANT A STICKY BOMB" and X.bombs == 3, "one that is blown already: no bomb")
+    DOOR_FLAGS = 0x1000101; store_with({ bombs = 3 }); r = door(); go(100); check(r == "UNLOCK THE DOOR" and list() == "" and has("the lock takes only explosives") and X.bombs == 3, "switched off: as before: " .. list())
+    -- two doors: one 5 metres to your right, one 8 metres straight ahead, in the middle of your view. The nearest one counts
+    local D2 = id(0x59)
+    P("ENTITY::DOES_ENTITY_EXIST", "", function(old, h) if h == D2 then return X ~= nil and X.ahead ~= nil end; return old(h) end)
+    P("ENTITY::GET_ENTITY_COORDS", "", function(old, h, ...) if h == D2 then return -0.5, 8, 0 end; return old(h, ...) end)
+    P("ENTITY::_GET_ENTITIES_NEAR_POINT", "", function(old, at, r, set, kind) local n = old(at, r, set, kind); local x, y = string.unpack("<ff", at); if kind == 3 and X and X.ahead and math.sqrt((x + 0.5) ^ 2 + (y - 8) ^ 2) <= r then table.insert(X.set, D2); n += 1 end; return n end)
+    P("OBJECT::_IS_PROP_A_DOOR", "", function(old, h) return h == D2 or old(h) end)
+    P("OBJECT::_GET_DOOR_FROM_ENTITY", "", function(old, h) return if h == D2 then "0x0000000000000D02" else old(h) end)
+    P("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "", function(old, h, o) if h ~= D2 then return old(h, o) end; local along, off = string.unpack("<ff", o); return -0.5 + along, 8 + off, 0 end)
+    local run = GRAB_RUN; GRAB_RUN = function(rva, a, ...) if rva == 0x686700 and X and X.ahead and (tonumber(a) == 0xD02 or string.find(tostring(a), "D02", 1, true)) then return 0x668000000 end; if run then return run(rva, a, ...) end; return nil end
+    local mem = PROMPT_MEMORY; PROMPT_MEMORY = function(a, size) if a == 0x668000034 then local b = buffer.create(size); buffer.writeu32(b, 0, X.ahead); return b end; return mem(a, size) end
+    local function near(flags, ahead) DOOR_FLAGS = flags; bombs_with({ bombs = 3, ahead = ahead, yaw = 0 }); local r = door(); go(20); return r end
+    r = near(0x1000101, 0x1001CC3); check(r == "PLANT A STICKY BOMB" and has("plant: ordered") and has("5.0 m from you"), "a bomb door is nearer than one with a lock: that one: " .. tostring(r))
+    r = near(0x1001CC3, 0x1000101); check(r == "UNLOCK THE DOOR" and not has("plant: ordered") and has("5.0 m from you"), "a lock is nearer than a bomb door: that one: " .. tostring(r))
+    r = near(0x1000001, 0x1000101); check(r == "PLANT A STICKY BOMB" and has("8.0 m from you"), "the nearest is a vault, nothing for them: the next one: " .. tostring(r))
+    r = near(0x1000001, 0x1001CC3); check(r == "UNLOCK THE DOOR" and has("8.0 m from you"), "the same with a lock: " .. tostring(r))
+    do -- the glow on the door they open: the one the row is about, then the one they are on, until it isn't locked
+      local F, LIT, SET, was = nil, {}, 0, {}
+      local function put(name, sig, f) was[name] = N[name] or false; N[name] = { sig, f } end
+      local LINK = id(0x57) -- lies next to the alarm; only there when a check says so
+      local function which(h) return h == DOOR and "door" or h == D2 and "second" or h == PROPS[7] and "alarm" or h == PROPS[3] and "tape" or h == LINK and "linked" or nil end
+      local NODE = { door = 0x690000000, second = 0x6A0000000, alarm = 0x6B0000000, tape = 0x6C0000000, linked = 0x6D0000000 }
+      put("GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY", "h,b,v3->", function(h, on, v) local r, g, b = string.unpack("<fff", v); assert(which(h), "only doors, the alarm and the recorder"); assert(not on or (r > g * 2 and b > g), "pink"); LIT[which(h)] = on or nil; SET += 1 end)
+      put("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", function(_, k) return F.focus == true and k == 1 end)
+      put("ENTITY::_PREVENT_ENTITY_INTERACTION", "h,b->", function(h, on) assert(which(h)); F.alone[which(h)] = on or nil; F.puts += 1 end)
+      put("GRAPHICS::_REMOVE_ENTITY_FROM_ENTITY_MASK", "h->", function(h) assert(F.alone[which(h)], "first on the list, then the colour off"); F.pink[which(h)] = nil end)
+      put("GRAPHICS::_ADD_ENTITY_TO_ENTITY_MASK_WITH_INTENSITY", "h,i32,f32->", function(h, channel, much) assert(which(h) and channel == 5 and much > 0.4 and much < 0.95); F.pink[which(h)] = much end)
+      local run2, mem2 = GRAB_RUN, PROMPT_MEMORY
+      GRAB_RUN = function(at, a, b, list, c)
+        if at == 0x526E340 then return 0 elseif at == 0xC51680 then return NODE[which(WHO_ASKED) or "door"]
+        elseif at == 0x2800D50 then assert(W.lock == 1, "the list is read under the lock"); for name, node in NODE do if node == a then return if F.alone[name] then 1 else 0 end end; error("whose list is that")
+        elseif at == 0x25D40F0 then assert(a == 0x760000000 and b == 7); F.slot += 1; return 0 end
+        return run2(at, a, b, list, c) end
+      PROMPT_MEMORY = function(a, size) for _, node in NODE do if a == node + 0x28 then return nil end end; return mem2(a, size) end
+      local function glow(flags, o) o = o or {}; o.bombs = 3; LIT, SET, F = {}, 0, { alone = {}, pink = {}, puts = 0, slot = 0 }; DOOR_FLAGS = flags; bombs_with(o); MOD_MENU("glow_things", true); go(5) end
+      local function lit() return (if LIT.door then "door" else "") .. (if LIT.second then "second" else "") end
+      local LOCK, BOMB, VAULT = 0x1001CC3, 0x1000101, 0x1000001
+      glow(LOCK); check(lit() == "", "no menu: no door glows"); menu(true); check(row() == "UNLOCK THE DOOR" and lit() == "door", "the menu open: the door it would be glows: " .. lit()); menu(false); check(lit() == "" and F.puts == 2 and not F.alone.door, "closed without an order: off again")
+      glow(LOCK, { leaves = true }); door(); go(300); check(lit() == "" and X.locked and has("you left the lock"), "you left the lock: off")
+      glow(LOCK, { prompt = 9999 }); door(); go(300); check(lit() == "door" and X.locked, "on their way and at the lock: it glows"); X.locked = false; go(15); check(lit() == "" and not F.alone.door, "unlocked: off"); local n = SET; go(60); check(SET == n, "and left alone from then on")
+      glow(LOCK); door(); go(900); check(not X.locked and lit() == "" and string.find(list(), "snapgun", 1, true) ~= nil, "they open it as before, and it is off: " .. list())
+      glow(LOCK, { leaves = true }); door(); go(100); check(lit() == "door", "ordered: it glows"); door(); go(5); check(lit() == "" and has("you told them to stop"), "you stop them: off")
+      glow(LOCK, { leaves = true }); order(0); go(200); check(lit() == "door", "disabling the security: the door they unlock on the way glows too: " .. lit()); X.locked = false; go(60); check(lit() == "", "and not after it")
+      glow(LOCK, { leaves = true }); door(); go(100); MOD_MENU("glow_things", false); go(5); check(lit() == "" and X.locked, "switched off meanwhile: off")
+      glow(LOCK, { leaves = true }); door(); go(100); W.cut = true; go(5); check(lit() == "", "a cutscene: off"); W.cut = nil; go(5)
+      glow(LOCK, { wide = 3, leaves = true }); door(); go(100); check(lit() == "door", "a garage door: the same")
+      glow(VAULT); menu(true); check(row() == "UNLOCK THE DOOR" and lit() == "", "a vault, nothing for them: no glow"); menu(false)
+      glow(LOCK, { locked = false }); menu(true); check(lit() == "", "a door that isn't locked: no glow"); menu(false)
+      glow(BOMB); menu(true); check(row() == "PLANT A STICKY BOMB" and lit() == "door", "one for a bomb glows too"); menu(false); door(); go(600); check(X.fixed and X.locked and lit() == "door", "with the bomb on it: it goes on until you blow it")
+      go(600); check(lit() == "door", "however long that takes"); X.me, X.x = -6, -6; door(); go(90); check(not X.locked and lit() == "" and not F.alone.door, "blown open: off")
+      glow(BOMB, { ahead = VAULT, yaw = 0 }); menu(true); check(lit() == "door", "the vault isn't it: the one the order takes: " .. lit()); menu(false); glow(VAULT, { ahead = BOMB, yaw = 0 }); menu(true); check(lit() == "second", "the same the other way round: " .. lit()); menu(false)
+      glow(LOCK, { ahead = LOCK, me = 4 }); menu(true); check(lit() == "door", "two locks: the nearest"); X.me = -20; go(3); X.me = -0.5; go(3); menu(false); check(lit() == "", "and off with the menu")
+      glow(LOCK, { leaves = true }); F.focus = true; door(); go(100); check(lit() == "door" and F.alone.door and F.pink.door, "in focus mode: painted pink"); n = F.slot; go(5); check(F.slot == n + 5, "the pink is put in its slot once every frame"); F.focus = false; go(2); check(not F.pink.door and lit() == "door", "out of it: the usual glow only"); F.focus = true; go(2); X.locked = false; go(15); check(not F.pink.door and not F.alone.door and lit() == "", "unlocked: all off")
+      do -- as in the game: the handle of a door is only good for the frame it was asked for in, a dead one does nothing any more
+        local DEAD, run3 = string.rep("\17", 16), GRAB_RUN
+        local function now(h) return if h == DOOR or h == D2 then string.pack("<I4", NOW_TICK() + 1) .. string.sub(h, 5) else h end
+        local real; function real(h) if type(h) == "buffer" then for i = 0, buffer.len(h) - 16, 8 do local x = buffer.readstring(h, i, 16); if real(x) ~= x then local new = buffer.create(buffer.len(h)); buffer.copy(new, 0, h); buffer.writestring(new, i, real(x)); return new end end; return h end
+          if type(h) ~= "string" or #h ~= 16 then return h end; local one = "\0\0\0\0" .. string.sub(h, 5); if h == one or not which(one) then return h end; return if now(one) == h then one else DEAD end
+        HANDLES = function(f, ...) local a = { ... }; for i = 1, select("#", ...) do a[i] = real(a[i]) end; local r = { f(unpack(a, 1, select("#", ...))) }; for i, x in r do r[i] = now(x) end; return unpack(r) end
+        GRAB_RUN = function(...) WHO_ASKED = real(WHO_ASKED); return run3(...) end
+        local function said(what) local n = 0; for _, l in log do if string.find(l, what, 1, true) then n += 1 end end; return n end
+        local function steady(n) for _ = 1, n do go(1); if lit() ~= "door" then return false end end; return true end
+        for _, k in { { "a lock", LOCK }, { "a garage door", LOCK, 3 }, { "a bomb door", BOMB } } do
+          glow(k[2], { wide = k[3] }); local on, off = said("glow: on door"), said("glow: off the door"); menu(true); check(steady(40) and said("glow: on door") == on + 1, k[1] .. ", a new handle every frame: it glows without a break, said once: " .. said("glow: on door") - on)
+          menu(false); check(lit() == "" and not F.alone.door and F.puts == 2 and said("glow: off the door") == off + 1, k[1] .. ": off with the menu, and off focus mode's list: " .. lit() .. " " .. F.puts)
+        end
+        glow(LOCK, { leaves = true }); F.focus = true; door(); go(100); local slots = F.slot; check(steady(30) and F.slot == slots + 30 and F.alone.door and F.pink.door, "in focus mode: painted pink in every frame: " .. F.slot - slots)
+        F.alone.door = nil; go(2); check(F.alone.door and F.pink.door, "the game made the door anew: on the list again")
+        F.focus = false; go(2); check(lit() == "door" and not F.pink.door, "out of focus mode: the usual glow only"); F.focus = true; go(2); X.locked = false; go(15); check(lit() == "" and not F.pink.door and not F.alone.door, "unlocked: all off")
+        glow(BOMB, { ahead = LOCK, yaw = 0 }); menu(true); check(lit() == "door", "the nearest of two"); X.me, X.x = -0.5, -0.5; menu(false); check(lit() == "", "and none is left lit: " .. lit())
+        glow(BOMB); door(); go(600); check(X.fixed and lit() == "door", "a bomb on it: it glows"); X.me, X.x = -6, -6; door(); go(90); check(not X.locked and lit() == "" and not F.alone.door, "blown open: off")
+        HANDLES, GRAB_RUN = nil, run3
+      end
+      glow(BOMB); MOD_MENU("glow_things", false); go(3); door(); go(600); check(X.fixed and SET == 0 and F.puts == 0, "switched off: nothing is ever lit"); X.me, X.x = -6, -6; door(); go(90)
+      do -- the alarm panel and the recorder they go for: one at a time, from when they are on their way to it until it is off
+        local run4, M, seen = GRAB_RUN, nil, {}
+        GRAB_RUN = function(at, a, b, list, c) if at == 0x17AC740 and a == 0 then assert(W.lock == 1, "asked under the lock"); M.asked += 1; local w = which(WHOSE); return if M.link == false then 0 elseif M.beside then (if w == "linked" then 0x730000000 else 0) elseif w == "alarm" then 0x730000000 elseif w == "tape" then 0x731000000 else 0 end; return run4(at, a, b, list, c) end
+        P("ENTITY::DOES_ENTITY_EXIST", "", function(old, h) if h == LINK then return M ~= nil and M.beside == true end; return old(h) end)
+        P("ENTITY::GET_ENTITY_COORDS", "", function(old, h, ...) if h == LINK then return 8.4, 0, 1.2 end; return old(h, ...) end)
+        P("ENTITY::_GET_ENTITIES_NEAR_POINT", "", function(old, at, r, set, kind) local n = old(at, r, set, kind); local x, y = string.unpack("<ff", at); if kind == 3 and M and M.beside and math.sqrt((x - 8.4) ^ 2 + y ^ 2) <= r then table.insert(X.set, LINK); n += 1 end; return n end)
+        local function all() local l = {}; for name in LIT do table.insert(l, name) end; table.sort(l); return table.concat(l, "+") end
+        local function shop(o, m) M = m or {}; M.asked = 0; LIT, SET, F = {}, 0, { alone = {}, pink = {}, puts = 0, slot = 0 }; seen = {}; DOOR_FLAGS = LOCK; store_with(o); MOD_MENU("glow_things", true); go(5) end
+        local function watch(n) for _ = 1, n do go(1); local now = all(); if now ~= seen[#seen] then table.insert(seen, now) end end; return table.concat(seen, ",") end
+        local function until_lit(what, n) for _ = 1, n or 900 do if all() == what then return true end; go(1) end; return false end
+        shop({ locked = false }); menu(true); check(all() == "", "the menu alone: neither the alarm nor the recorder glows: " .. all()); menu(false)
+        order(0); local way = watch(1200); check(X.panel == 1 and X.tape == 2 and way == ",alarm,,tape," or way == "alarm,,tape,", "what glows is what they go for: the alarm, then the tape, each in one go: " .. way)
+        check(all() == "" and next(F.alone) == nil and has("glow: on alarm panel") and has("glow: off alarm panel") and has("glow: on camera recorder") and has("glow: off camera recorder") and not has("nothing to switch off"), "done: off, and the log says so"); local n = SET; go(60); check(SET == n, "left alone from then on")
+        shop({ turn_at = 0 }); order(0); way = watch(1500); check(X.panel == 1 and string.find(way, "door,", 1, true) and string.find(way, "alarm,", 1, true) and not string.find(way, "+", 1, true), "a locked door first: the door, then the alarm, never two at once: " .. way)
+        shop({ locked = false }, { link = false }); order(0); check(until_lit("alarm") and has("the nearest thing"), "its link can't be read: the prop they use there: " .. all()); go(1200); check(X.panel == 1 and X.tape == 2 and all() == "", "and off after it: " .. all())
+        shop({ locked = false }, { beside = true }); order(0); check(until_lit("linked"), "the game says another one next to it is the alarm: that one: " .. all()); check(M.asked < 40, "and it isn't asked in every frame: " .. M.asked)
+        shop({ locked = false }); order(0); check(until_lit("alarm"), "on their way"); order(0); go(5); check(all() == "" and next(F.alone) == nil and has("you told them to stop"), "you stop them: off: " .. all())
+        shop({ locked = false }); order(0); check(until_lit("alarm"), "on their way again"); MOD_MENU("glow_things", false); go(5); check(all() == "" and next(F.alone) == nil and not has("secure: over"), "switched off meanwhile: off, and they go on"); go(1200); check(X.panel == 1 and X.tape == 2, "to the end")
+        shop({ locked = false }); order(0); check(until_lit("alarm"), "and again"); W.cut = true; go(5); check(all() == "", "a cutscene: off"); W.cut = nil; go(5)
+        shop({ locked = false }); F.focus = true; order(0); check(until_lit("alarm"), "in focus mode"); go(3); check(F.alone.alarm and F.pink.alarm, "in focus mode: painted pink"); n = F.slot; go(5); check(F.slot == n + 5, "the pink is put in its slot once every frame: " .. F.slot - n); F.focus = false; go(2); check(not F.pink.alarm and all() == "alarm", "out of it: the usual glow only"); order(0); go(5); check(all() == "" and next(F.pink) == nil and next(F.alone) == nil, "and all off at the end")
+        shop({ locked = false }); MOD_MENU("glow_things", false); go(3); order(0); go(1200); check(X.panel == 1 and SET == 0 and F.puts == 0, "switched off: never lit")
+        shop({}); MOD_MENU("locked_stops", true); go(3); order(0); way = watch(200); check(X.panel == 0 and way == "" and not has("glow: on alarm") and not has("glow: on camera"), "behind a locked door and they stay: neither glows: " .. way); MOD_MENU("locked_stops", false)
+        check(not has("turned off:"), "and it turns nothing off"); M, GRAB_RUN = { asked = 0 }, run4
+      end
+      check(not has("turned off:"), "and the glow turns nothing off")
+      GRAB_RUN, PROMPT_MEMORY = run2, mem2; for name, f in was do N[name] = f or nil end; DOOR_FLAGS = 0x1000101
+    end
+    GRAB_RUN, PROMPT_MEMORY = run, mem
+    check(not has("turned off:"), "and nothing is turned off")
+    -- the test button: both ways of making one, on the wall in front of you
+    local LIVE, HELD, T = id(0x71), id(0x72), nil
+    P("ENTITY::GET_ENTITY_HEADING", "", function(old, h) if h == ME then return 0 end; return old(h) end)
+    P("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "", function(old, a, b, ...) if T and T.wall then T.ray = { string.unpack("<fff", a) } end; return old(a, b, ...) end)
+    P("SHAPETEST::GET_SHAPE_TEST_RESULT", "", function(old, p, h, e, s, what, x) if not (T and T.ray) then return old(p, h, e, s, what, x) end; buffer.writei32(h, 0, 1); buffer.writef32(e, 0, T.ray[1]); buffer.writef32(e, 4, 2); buffer.writef32(e, 8, T.ray[3]); T.ray = nil; return 2 end)
+    P("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY", "", function(old, a, b, n, d, gun, by, ...) if not T then return old(a, b, n, d, gun, by, ...) end; local x, y = string.unpack("<ff", a); local _, y2 = string.unpack("<ff", b); assert(gun == SPEC and by == ME and math.abs(x + 0.35) < 0.01 and y < 2 and y2 > 2, "into the wall, on the left"); T.shot = NOW_TICK() end)
+    P("WEAPON::_GET_PROJECTILE_LAUNCHED_BY_PED", "h->h", function(_, h) assert(h == ME); return if T.shot and T.flies and NOW_TICK() == T.shot + 4 then LIVE else id(0) end)
+    P("WEAPON::GET_CURRENT_PED_WEAPON", "", function(old, h, b, ...) if h ~= ME then return old(h, b, ...) end; buffer.writeu32(b, 0, T.gun); return true end)
+    P("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX", "", function(old, h, n) if h ~= ME then return old(h, n) end; return if T.taken then id(0) else HELD end)
+    P("ENTITY::GET_ENTITY_MODEL", "", function(old, h) if h == HELD then return if T.gun == SPEC then "0x126DED406FCE2C6B" else "0x0000000000000005" end; return old(h) end)
+    P("ENTITY::DOES_ENTITY_EXIST", "", function(old, h) if h == HELD or h == LIVE then return not T.blown end; return old(h) end)
+    P("ENTITY::GET_ENTITY_COORDS", "", function(old, h, ...) if h == LIVE then return -0.35, 1.98, 1.2 elseif h == HELD then return T.at[1], T.at[2], T.at[3] end; return old(h, ...) end)
+    P("WEAPON::GET_WEAPON_OBJECT_FROM_PED", "h->h", function(_, h) assert(h == ME and T.gun == SPEC, "never a gun"); T.taken = true; return HELD end)
+    P("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "", function(old, h, to, ...) if h ~= HELD then return old(h, to, ...) end; T.at = { string.unpack("<fff", to) } end)
+    P("WEAPON::_SHIFT_WEAPON_OBJECT_TO_PROJECTILE", "h->", function(_, h) assert(h == HELD and T.taken and T.at, "taken, and in its place"); T.live = true end)
+    P("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", function(_, h, v) local _, y = string.unpack("<ff", v); assert(h == HELD and T.live and y > 0, "to the wall"); T.at[2] = 1.97 end)
+    P("MISC::GET_COORDS_OF_PROJECTILE_TYPE_WITHIN_DISTANCE", "", function() return false end)
+    local function test(o) store_with({ bombs = 3 }); T = o; MENU_PRESS("bomb_test"); go(200) end
+    test({ wall = true, flies = true, gun = SPEC }); check(T.shot and T.live and has("way 1: on the wall true") and has("way 2: on the wall true") and has("Left: on the wall. Right: on the wall"), "bomb test: both ways, and where each one goes")
+    T.blown = true; go(10); check(has("bomb test: way 1: gone after") and has("bomb test: way 2: gone after"), "and when they are blown"); go(2000); check(has("bomb test: over"), "then it ends")
+    test({ wall = true, gun = SPEC }); check(T.live and has("way 1: on the wall false") and has("Left: no bomb. Right: on the wall"), "the first way makes none: said so")
+    test({ wall = true, gun = 0x1234 }); check(T.shot and not T.taken and has("No sticky bomb in your hand"), "another gun in your hand stays there")
+    test({ gun = SPEC }); check(not T.shot and not T.taken and has("Stand 1 to 3 metres from a wall"), "no wall: nothing is done")
+    store_with({ bombs = 3 }); T = { wall = true, gun = SPEC }; MOD_MENU("debugging", false); MENU_PRESS("bomb_test"); go(60); check(not T.shot and not T.taken, "Debugging off: nothing"); MOD_MENU("debugging", true)
+    check(not has("turned off:"), "and the test turns nothing off"); T = nil
+    -- the other test button: an explosion of the mod's own at such a door, and how you hold a bomb
+    local K = nil
+    P("WEAPON::GET_CURRENT_PED_WEAPON", "", function(old, h, b, ...) if not K or h ~= ME then return old(h, b, ...) end; buffer.writeu32(b, 0, if K.holds then SPEC else 5); return true end)
+    P("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX", "", function(old, h, n) if K and h == ME then return HELD end; return old(h, n) end)
+    P("ENTITY::DOES_ENTITY_EXIST", "", function(old, h) if K and h == HELD then return true end; return old(h) end)
+    P("ENTITY::GET_ENTITY_MODEL", "", function(old, h) if K and h == HELD then return "0xEA459C59D4C46F6C" end; return old(h) end)
+    P("ENTITY::GET_ENTITY_COORDS", "", function(old, h, ...) if K and h == HELD then return 1, 2, 3 elseif K and h == ME then return K.me, 0, 1 elseif K and h == PA then return K.pa, 0, 1 end; return old(h, ...) end)
+    P("FIRE::ADD_OWNED_EXPLOSION", "h,v3,i32,f32,b,b,f32->", function(_, by, at, kind, much, heard, unseen, shake)
+      local x, y, z = string.unpack("<fff", at); assert(by == ME and much == 1 and heard and not unseen and shake == 1, "yours, heard and seen"); assert(math.abs(x - 4.9) < 0.02 and math.abs(y) < 0.02 and z == 1, "on the door, on your side: " .. x .. " " .. y .. " " .. z)
+      assert(math.abs(K.me - 5) >= 10 and math.abs(K.pa - 5) >= 10, "nobody near it"); K.blew = K.blew or {}; table.insert(K.blew, kind); if kind == K.opens then DOOR_FLAGS = 0x1280100; X.locked = false end end)
+    P("FIRE::IS_EXPLOSION_IN_SPHERE", "i32,v3,f32->b", function(_, kind) return K.blew ~= nil and K.blew[#K.blew] == kind end)
+    local function blow(o) DOOR_FLAGS = 0x1000101; store_with({ bombs = 3 }); K = o; K.me, K.pa = 3, -9; go(5); MENU_PRESS("blow_test"); go(60) end
+    local function blown() return table.concat(K.blew or {}, " ") end
+    blow({ holds = true, opens = 1 }); check(blown() == "" and has("hand: yours") and has("EA459C59D4C46F6C at 1.0000 2.0000 3.0000") and has("Get 10 metres back"), "blow test: how you hold the bomb is written down, nothing goes off near you")
+    K.me = -6; go(90); check(blown() == "1" and has("The explosion opened the door") and has("the explosion was seen true"), "you are far enough: it goes off, and the door is open: " .. blown())
+    go(300); check(blown() == "1", "only once")
+    blow({ opens = 58 }); K.me = -6; go(200); check(blown() == "1 58" and has("isn't known") and has("The explosion opened the door"), "still shut after the first: the second kind: " .. blown())
+    blow({}); K.me = -6; go(400); check(blown() == "1 58" and has("The door stayed shut, both times"), "neither opens it: that is said: " .. blown())
+    blow({ opens = 1 }); K.pa, K.me = 2, -6; go(90); check(blown() == "" and has("Your partner is still too near"), "never with your partner next to it"); K.pa = -8; go(10); check(blown() == "1", "and once they are away it goes off"); go(90)
+    blow({ opens = 1 }); go(2000); check(blown() == "" and has("you stayed too near"), "you stay there: nothing goes off")
+    blow({ opens = 1 }); MENU_PRESS("blow_test"); K.me = -6; go(90); check(blown() == "" and has("nothing goes off"), "pressing it again stops it")
+    DOOR_FLAGS = 0x1000001; store_with({ bombs = 3 }); K = { me = 3, pa = -9 }; go(5); MENU_PRESS("blow_test"); K.me = -6; go(90); check(blown() == "" and has("only opens with explosives"), "a vault: nothing goes off")
+    DOOR_FLAGS = 0x1000101; store_with({ bombs = 3 }); K = { me = 3, pa = -9 }; MOD_MENU("debugging", false); MENU_PRESS("blow_test"); K.me = -6; go(90); check(blown() == "", "Debugging off: nothing goes off"); MOD_MENU("debugging", true)
+    check(not has("turned off:"), "and this test turns nothing off"); K = nil
+    DOOR_FLAGS, DOOR_SORT = nil, nil; PROMPT_MEMORY = before; for name, f in kept do N[name] = f or nil end
   end
   store_with({ guard = 7, group = "CIVMALE" }); X.panel, X.tape = nil, nil; go(20); menu(true); check(ROB_ROW() == nil and has("no alarm, recorder or guard here"), "only people who work there: no row, nobody is shot"); menu(false); X.armed = true; menu(true); check(ROB_ROW() == nil, "also not one with a gun"); menu(false)
   FISTS = 0; store_with({ shopper = true, x = 1.5 }); X.x = 1.5; W.grabs = SHOPPER; go(20); check(has("manners: your partner had hold of someone") and FISTS == 64 and string.find(list(), "clear", 1, true) ~= nil, "they grab a customer: told to let go, no more of it here: " .. tostring(FISTS)); W.grabs = nil
@@ -1536,7 +2276,7 @@ do
   local function did(x) if x ~= "walks" or B.sent[#B.sent] ~= x then table.insert(B.sent, x) end end
   local function O(name, sig, f) was[name] = N[name]; N[name] = { if N[name] then N[name][1] else sig, f } end
   shopping({ { 2, 9000, 3 } })
-  local function here(h) if B.pile and B.pile[h] then return (if B.went then 0.1 else 3) + B.pile[h], 0, 0 end; return if h == PA then 0 elseif h == ME then 1 elseif h == TELLER or h == MONEY then (if h == MONEY and B.went then 0.8 else 3) else 0, 0, 0 end
+  local function here(h) if h == TELLER and B.fled and NOW_TICK() >= B.fled then if B.spot then return B.spot[1], B.spot[2], 0 end; return 30, 0, 0 end; if h == PA and B.near and NOW_TICK() >= B.near then return 2.2, 0, 0 end; if B.pile and B.pile[h] then return (if B.went then 0.1 else 3) + B.pile[h], 0, 0 end; return if h == PA then 0 elseif h == ME then 1 elseif h == TELLER or h == MONEY then (if h == MONEY and B.went then 0.8 else 3) else 0, 0, 0 end
   local set = {}
   O("ENTITY::GET_ENTITY_COORDS", "", here)
   O("ENTITY::DOES_ENTITY_EXIST", "", function(h) return h == PA or h == ME or h == TELLER or h == id(242) or (B.pile ~= nil and B.pile[h] ~= nil) or (h == MONEY and B.out == true and not B.taken) end)
@@ -1556,9 +2296,13 @@ do
   O("STREAMING::REQUEST_ANIM_DICT", "u32->", function() end); O("STREAMING::HAS_ANIM_DICT_LOADED", "u32->b", function() return true end); O("TASK::PLAY_ENTITY_SCRIPTED_ANIM", "h,buf->", function() did("reaches") end); O("TASK::TASK_TURN_PED_TO_FACE_COORD", "h,v3,i32->", function() end); O("STREAMING::DOES_ANIM_DICT_EXIST", "u32->b", function() return false end)
   O("ENTITY::GET_ENTITY_MODEL", "h->u32", function(h) return if h == MONEY or (B.pile and B.pile[h]) then 0x171950A2 else 0 end); O("ENTITY::_GET_OBJECT_ITEM_HASH", "h->i32", function() return B.item or 0 end); O("ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT", "h,u32->h", function(h) return if B.bag then id(242) else id(0) end)
   O("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", function() end); O("ENTITY::DELETE_ENTITY", "buf->", function(b) if B.pile then B.pile[buffer.readstring(b, 0, 16)] = nil; B.gone = (B.gone or 0) + 1; did("takes"); return end; assert(buffer.readstring(b, 0, 16) == MONEY); did("takes"); B.taken = true end)
-  O("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "", function(p, m, s, k, i, a, b, how) if p == PA then assert(m == 2 and k == 2 and (a == MONEY or B.pile[a]), "only the money"); did("collects"); assert(B.went, "walks by themselves"); B.asks = (B.asks or 0) + 1; if B.asks >= (B.bag_at or 1) then B.bag = true end; return end; if B.stubborn then did("asked"); return end; assert(p == TELLER and m == 1 and k == 2 and i == 0 and how ~= 0, "nobody grabs the teller"); did("empties"); B.at = NOW_TICK() + 90 end)
+  O("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "", function(p, m, s, k, i, a, b, how)
+    if p == PA and a == id(0) then -- the tills by themselves, only with the switch and only when nobody is there
+      assert(B.own and k == 2 and i == 0 and b == id(0) and (m == 2 and how == 0 or m == 1 and how ~= 0), "their own till"); local tx, ty = here(TELLER); assert(B.lies or math.sqrt((tx - W.shop[1][3]) ^ 2 + ty ^ 2) > 1.6, "nobody on their feet at it any more")
+      did(if m == 2 then "robs" else "serves"); B.near = B.near or NOW_TICK() + 8; if m == 1 or not B.no_robber then B.pays = NOW_TICK() + 15 end; return end
+    if p == PA then assert(m == 2 and k == 2 and (a == MONEY or B.pile[a]), "only the money"); did("collects"); assert(B.went, "walks by themselves"); B.asks = (B.asks or 0) + 1; if B.asks >= (B.bag_at or 1) then B.bag = true end; return end; if B.stubborn then did("asked"); return end; assert(p == TELLER and m == 1 and k == 2 and i == 0 and how ~= 0, "nobody grabs the teller"); did("empties"); B.at = NOW_TICK() + 90 end)
   O("TASK::_STUFF_ROBBERY_ITEM_FROM_OBJECT", "", function(p, s, k, i, what) assert(p == PA and k == 2 and what == MONEY); did("collects"); B.gets = NOW_TICK() + 60 end)
-  local function bgo(n) for _ = 1, n do if B.at and NOW_TICK() >= B.at then B.at = nil; W.shop[1][2] = 0; B.out = true end; if B.gets and NOW_TICK() >= B.gets then B.gets = nil; B.taken = true end; run(1 / 30) end end
+  local function bgo(n) for _ = 1, n do if B.at and NOW_TICK() >= B.at then B.at = nil; W.shop[1][2] = 0; B.out = true end; if B.gets and NOW_TICK() >= B.gets then B.gets = nil; B.taken = true end; if B.pays and NOW_TICK() >= B.pays then W.shop[1][2] = math.max(0, W.shop[1][2] - 3000); B.pays = if W.shop[1][2] > 0 then NOW_TICK() + 15 else nil end; run(1 / 30) end end
   hold(true); check(ROB_ROW() == "EMPTY THE TILLS", "a store with tills alone: said so"); l1(); hold(false); bgo(700)
   check(table.concat(B.sent, " ") == "empties walks collects reaches takes" and B.deaf == false and has("bundles taken in one grab, 5000 in all") and B.still == false, "they empty it when told, nobody is touched, and the money is collected: " .. table.concat(B.sent, " "))
   check(has("1 emptied"), "and that is all of it")
@@ -1590,6 +2334,134 @@ do
     MOD_MENU("rob", false); rgo(5); check(B.deaf == false, "switched off: they can be interrupted again"); MOD_MENU("rob", true)
     B = { left = 9000, sent = {}, stubborn = true }; shopping({ { 2, 9000, 3 } }); hold(true); l1(); hold(false); bgo(60); check(B.deaf == true and store.order_runs == "yes", "an order runs: noted"); start("keep settings"); bgo(5); check(B.deaf == false and store.order_runs == "no" and has("reacts to things again"), "the mod was taken out in the middle of it: put right the next time")
   end
+  do -- his wish: whoever is at a till is scared off, and your partner empties it. With a switch, off at first
+    O("TASK::TASK_FLEE_PED", "h,h,i32,i32->", function(h, from, how, flags) assert(B.own and h == TELLER and from == PA and how == 5 and flags == 0); assert(not B.guard or B.quits, "no guard on their feet"); did("flees"); B.flees = (B.flees or 0) + 1; if not B.stays then B.fled = NOW_TICK() + 45 end end)
+    N["TASK::TASK_FOLLOW_NAV_MESH_TO_COORD"][2] = function(h, b) if h ~= TELLER then did("around"); B.went = true; return end; assert(B.own); assert(not B.guard or B.quits, "no guard on their feet"); did("hides"); B.hides = (B.hides or 0) + 1
+      local x, y = buffer.readf32(b, 8), buffer.readf32(b, 12); B.to = { x, y }; if not B.stays then B.spot = if B.short then { 3, 2.4 } else { x, y }; B.fled = NOW_TICK() + 45 end end
+    O("TASK::TASK_COWER", "h,i32,h,u32->", function(h, ms, from, how) assert(h == TELLER and ms == -1 and from == PA and how == 0x836941FB); assert(B.spot and here(h) == B.spot[1], "where they are to cower"); did("cowers"); B.cowers = NOW_TICK() end)
+    O("SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT", "u32,i32,i32,h,u32->", function(s, k, i, p, e) assert(B.own and s == SITE and k == 2 and i == 0 and p == PA and e == 0x53D142F1); did("opens"); B.inside = W.shop[1][2] end)
+    O("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", function(v) local x, y = string.unpack("<ff", v); if B.nowhere and (math.abs(y) > 0.1 or x > 4 or x < -1) then return 0 end; return if B.wing and x > 3.5 then 6 else 5 end)
+    local function own(o, till_x) B = { left = 9000, sent = {}, own = true }; for k, v in o or {} do B[k] = v end; shopping({ { 2, 9000, till_x or 3 } }); MOD_MENU("own_tills", true); if B.quiet then MOD_MENU("debugging", false); bgo(3); table.clear(log) end; hold(true); l1(); hold(false) end
+    local function list_of() return table.concat(B.sent, " ") end
+    own(); bgo(400); check(list_of() == "hides cowers robs opens" and W.shop[1][2] == 0 and B.still == false and B.deaf == false and has("1 emptied"), "sent off once, then they empty it: " .. list_of())
+    check(has("till 0: 3000 came out as a robber"), "and what comes out is in the log")
+    check(B.inside == 9000 and has("the drawer of till 0 is told to open"), "the drawer opens once, before the first bundle is out: " .. tostring(B.inside))
+    check(not B.flees and B.to ~= nil and math.sqrt((B.to[1] - 3) ^ 2 + B.to[2] ^ 2) >= 2.5 and math.sqrt(B.to[1] ^ 2 + B.to[2] ^ 2) >= 1.5, "they stay in the store, away from the till and your partner"); check(has("cowers now, at their place"), "and cower there")
+    own({ wing = true }); bgo(400); check(B.to ~= nil and B.to[1] <= 3.5 and B.cowers ~= nil, "never to a place outside or in another building: " .. tostring(B.to and B.to[1]))
+    own({ short = true }); W.shop[1][2] = 60000; bgo(500); check(B.cowers ~= nil and has("short of their place") and string.find(list_of(), "robs", 1, true) ~= nil, "they don't get all the way but are out of the way: they cower there: " .. list_of())
+    own({ nowhere = true }); bgo(400); check(list_of() == "flees robs opens" and has("no place to cower in the store"), "no place for it: sent away as before: " .. list_of())
+    own({ quiet = true }); bgo(400); check(list_of() == "hides cowers robs opens" and W.shop[1][2] == 0 and B.still == false and B.deaf == false and #log == 0, "Debugging off: the same robbery and not a line in the log: " .. list_of() .. ", " .. #log)
+    own({ stays = true }); bgo(900); check(B.hides == 4 and not B.cowers and not string.find(list_of(), "robs", 1, true) and has("won't leave, told 4 times") and has("rob: over") and B.still == false, "one who won't go: nobody grabs them, that till is left alone: " .. list_of())
+    own({ out = true }); bgo(700); local money, till = string.find(list_of(), "takes", 1, true), string.find(list_of(), "robs", 1, true); check(money ~= nil and till ~= nil and money < till and W.shop[1][2] == 0, "money on the counter first, then the till: " .. list_of())
+    own({ no_robber = true }); bgo(700); check(list_of() == "hides cowers robs opens robs serves" and W.shop[1][2] == 0 and has("came out as a cashier"), "the robber's way does nothing: then the cashier's: " .. list_of())
+    own({ guard = true }); bgo(300); check(not B.flees and not B.hides and not string.find(list_of(), "robs", 1, true) and has("a guard stands at it, left alone"), "a guard on their feet isn't sent off: " .. list_of())
+    own({ guard = true }); bgo(20); check(has("a guard stands at it, the others first"), "a guard at it: not dropped at once")
+    own({ fled = 0 }); bgo(30); check(has("at the tills they hurry by themselves") and W.rate ~= nil and W.rate > 1.12, "in a hurry at the tills without being told: " .. tostring(W.rate)); bgo(400); check(not has("in the hurry they lost") and has("1 emptied"), "and nothing is lost by it")
+    do -- a bundle that is on its way into their bag is still found for a moment, and was gone after a second time
+      own({ fled = 0 }); bgo(20); local at; for _ = 1, 400 do bgo(1); if W.shop[1][2] == 0 and not at then at = NOW_TICK(); B.pile = { [id(211)] = 0 } elseif W.shop[1][2] < 9000 and not at then B.pile = { [id(210)] = 0 } end; if at and NOW_TICK() == at + 12 then B.pile = nil end; if at and has("rob: over") then break end end
+      check(at ~= nil and not has("to the money at till") and not has("somebody empties it") and string.find(list_of(), "takes", 1, true) == nil, "what they put in their bag isn't gone after again: " .. list_of()); check(has("nothing left") and NOW_TICK() - at < 30 * 4, "and no long wait at the end: " .. tostring(at and (NOW_TICK() - at) / 30))
+    end
+    do -- someone who goes past the other tills, or who takes long to leave: no till is given up while there are others to empty
+      local gives, opens, places, cower = N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2], N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2], N["ENTITY::GET_ENTITY_COORDS"][2], N["TASK::TASK_COWER"][2]
+      local function past(where, slow) -- where they are, seconds after the order; slow: how long a till takes
+        B = { sent = {}, own = true, stays = true }; shopping({ { 2, 21000, 3 }, { 2, 21000, 1.3 }, { 2, 21000, -3 } }); MOD_MENU("own_tills", true); local from, order, pays = NOW_TICK(), {}, nil
+        N["ENTITY::GET_ENTITY_COORDS"][2] = function(h) if h == TELLER then return where((NOW_TICK() - from) / 30), 0, 0 end; return places(h) end
+        N["TASK::TASK_COWER"][2] = function(h) local x = where((NOW_TICK() - from) / 30); assert(h == TELLER); for _, one in W.shop do assert(math.abs(x - one[3]) >= 2, "never at a till") end end
+        N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2] = function() end
+        N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2] = function(p, m, s, k, i) assert(p == PA and k == 2 and math.abs(where((NOW_TICK() - from) / 30) - W.shop[i + 1][3]) >= 1.6, "nobody at it any more"); if order[#order] ~= i then table.insert(order, i); pays = { i, NOW_TICK() + slow * 30 } end end
+        hold(true); l1(); hold(false); for _ = 1, 1800 do bgo(1); if pays and NOW_TICK() >= pays[2] then W.shop[pays[1] + 1][2] = 0; pays = nil elseif pays and (pays[2] - NOW_TICK()) % 60 == 1 then W.shop[pays[1] + 1][2] -= 1 end; if has("rob: over") then break end end
+        N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2], N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2], N["ENTITY::GET_ENTITY_COORDS"][2], N["TASK::TASK_COWER"][2] = gives, opens, places, cower
+        return table.concat(order, " "), B.hides or 0 end
+      local order, told = past(function(t) return if t < 5 then 3 elseif t < 16 then -3 else 30 end, 8)
+      check(has("3 emptied, 0 skipped") and not has("left alone"), "as in his bank: told at one till, then at another: that one is emptied when they are gone: " .. order .. ", told " .. told)
+      order, told = past(function(t) return if t < 1 then 3 elseif t < 9 then 3 - (t - 1) * 0.9 else 30 end, 0.5)
+      check(has("3 emptied, 0 skipped") and told == 1 and has("is on their way"), "walking past the other tills: not told anew: " .. order .. ", told " .. told)
+      order, told = past(function(t) return if t < 17 then -3 else 30 end, 8)
+      check(#order == 5 and string.sub(order, 5) == "2" and has("is still there, told 4 times: the others first") and has("3 emptied, 0 skipped"), "takes long to leave: that till comes last: " .. order .. ", told " .. told)
+      order, told = past(function() return -3 end, 1)
+      check(#order == 3 and not string.find(order, "2", 1, true) and has("won't leave, told 4 times") and has("2 emptied, 1 skipped") and has("rob: over"), "never leaves: the others, then that till is left alone, and the order ends: " .. order .. ", told " .. told)
+    end
+    do -- two tills, a guard at the first one: the other first, then back when he is gone
+      B = { left = 9000, sent = {}, own = true, guard = true }; shopping({ { 2, 9000, 3 }, { 2, 9000, -4 } }); MOD_MENU("own_tills", true)
+      local gives, opens = N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2], N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2]; local order, pays = {}, nil
+      N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2] = function(p, m, s, k, i) assert(p == PA and k == 2); if order[#order] ~= i then table.insert(order, i) end; pays = { i, NOW_TICK() + 15 } end; N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2] = function() end
+      hold(true); l1(); hold(false); for _ = 1, 900 do bgo(1); if pays and NOW_TICK() >= pays[2] then W.shop[pays[1] + 1][2] = 0; if pays[1] == 1 then B.fled = 0; B.guard = false end; pays = nil end end
+      check(table.concat(order, " ") == "1 0" and has("2 emptied, 0 skipped"), "a guard at one till: the others first, then that one when nobody is there any more: " .. table.concat(order, " "))
+      N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2] = gives; N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2] = opens
+    end
+    do -- a guard who lies wounded at a till: the game says after a while that they aren't incapacitated, their tasks still say it
+      local run_was, mem_was, task = GRAB_RUN, PROMPT_MEMORY, nil
+      GRAB_RUN = function(at, a, b, list, c) if task and at == 0x526E340 and WHO_ASKED == TELLER then return 0x754000000 elseif task and at == 0x4DA10F0 and a == 0x9D0 then assert(W.lock == 1); return 0x755000000 end; return run_was(at, a, b, list, c) end
+      PROMPT_MEMORY = function(a, size) if task and a >= 0x754000000 and a < 0x755001000 then local b = buffer.create(size)
+          if a == 0x75400009C then buffer.writeu32(b, 0, 0x9D0) elseif a == 0x7550003B8 then buffer.writeu32(b, 0, 3) elseif a == 0x755000350 then buffer.writeu32(b, 0, 0x2E0001) elseif a == 0x755000354 then buffer.writeu32(b, 0, 0x210001) elseif a == 0x755000358 then buffer.writeu32(b, 0, task * 0x10000 + 1) else return nil end; return b end; return mem_was(a, size) end
+      task = 0x65; own({ guard = true, lies = true }); bgo(900); check(W.shop[1][2] == 0 and has("1 emptied, 0 skipped") and not has("a guard stands at it"), "a guard lies wounded at it: emptied all the same: " .. list_of()); check(has("someone lies wounded at it") and has("tasks 2E 21 65") and not B.flees and not B.hides, "and the log says who lies there")
+      task = 0x12; own({ guard = true }); bgo(300); check(W.shop[1][2] == 9000 and has("a guard stands at it, left alone: guard G") and has("tasks 2E 21 12, down: false") and not has("lies wounded"), "one on their feet: still left alone, and the log says who it is: " .. list_of())
+      GRAB_RUN, PROMPT_MEMORY = run_was, mem_was
+      -- bank 298A7957, 1 January, 14:52: someone knocked out on the floor, told four times to leave, and the till stayed full
+      for _, guard in { false, true } do
+        OUT_COLD = { [TELLER] = true }; own({ guard = guard or nil, lies = true, stays = true }); bgo(900); check(W.shop[1][2] == 0 and has("1 emptied, 0 skipped") and not B.flees and not B.hides and not B.cowers and not has("is sent off, time") and not has("stands at it"), "someone knocked out at a till, a guard: " .. tostring(guard) .. ": nobody tells them to leave, it is emptied: " .. list_of()); check(has("lies wounded at it") and has("knocked out: true"), "and the log says so")
+      end
+      OUT_COLD = nil; own({ stays = true }); bgo(100); check(has("the one at till 0 is sent off, time 1") and has("knocked out: false, lying: false"), "and whoever is sent off: the log says how they are")
+    end
+    do -- what a grab takes: the list of the till in the game's memory, and the mark without which the rest of it stays
+      local run_was, mem_was, write_was, D = GRAB_RUN, PROMPT_MEMORY, GRAB_WRITE, nil
+      local WORTH, ITEM = { 5000, 5000, 2000, 2000, 2000, 2000 }, { [5000] = 0x0E75D177, [2000] = 0x4D394EFD }
+      PROMPT_MEMORY = function(a, size) if not D then return mem_was(a, size) end; local b = buffer.create(size)
+        if a == 0x71E0000E4 then buffer.writeu32(b, 0, #WORTH); return b elseif a >= 0x71E0000E8 and a < 0x71E001000 then local n = (a - 0x71E0000E8) // 0x28 + 1; buffer.writeu32(b, 0, if (a - 0x71E0000E8) % 0x28 == 0 then 0x20000 + n elseif D.gone[n] then 5 else 1); return b
+        elseif a == BASE + 0xABBE2E8 then ptr(b, 0, if D.other then "0x000000071D000000" else "0x000000071C000000"); return b elseif a == 0x71C000028 then ptr(b, 0, "0x000000071D000000"); return b elseif a == 0x71C000030 then buffer.writeu32(b, 0, 0); return b
+        elseif a >= 0x71D000000 and a < 0x71D001000 then buffer.writeu32(b, 0, 0x20000); return b elseif a == 0x71F0003B4 then buffer.writeu8(b, 0, D.mark); return b elseif a == 0x714002298 and NOW_TICK() < D.known then return b end; return mem_was(a, size) end
+      GRAB_WRITE = function(at, v, size) if at == 0x71F0003B4 then assert(size == 1); D.mark = v; D.marked = (D.marked or 0) + 1; return end; return write_was(at, v, size) end
+      GRAB_RUN = function(at, a, b, list, c) if not D then return run_was(at, a, b, list, c) end
+        if at == 0x17AC740 then assert(a == SITE and b == 2); return 0x71E000000 elseif at == 0x134D010 then assert(a == 0x717000000); return if D.no_kind then 0 else 0x71F000000 end
+        if at == 0x312470 then PUT_NUMBER(a, ITEM[WORTH[(list - 0x720000000) // 0x1000]]); return 0 end
+        if at == 0x2FAE020 then assert(W.lock == 1 and a == 0x714000000 and NUMBER_AT(list) == 64); G.extra = {}; for i = 1, NUMBER_AT(list + 4) do local h = NUMBER_AT(list + 4 + 4 * i); assert(h // 0x20000 == 4 + 32, "an object, of the right age"); local n = h % 0x20000; assert(n ~= G.aim and not D.gone[n], "never one that is gone"); table.insert(G.extra, n) end; return 0 end
+        return run_was(at, a, b, list, c) end
+      local function grabs(o) B = { sent = {}, own = true, fled = 0, no_robber = true }; shopping({ { 2, 18000, 3 } }); MOD_MENU("own_tills", true); hold(true); l1(); hold(false); bgo(20); W.limit, W.own = 1, 1; D = { gone = {}, mark = 1, grabs = {}, late = 5, known = 0 }; -- late: the game says what kind of grab it is a little after it began
+        for k, v in o or {} do D[k] = v end
+        for _ = 1, 700 do
+          if not G and W.shop[1][2] > 0 and string.find(list_of(), "robs", 1, true) then for n = 1, #WORTH do if not D.gone[n] then G = { i = 0, aim = n, extra = {} }; D.done = NOW_TICK() + 15; D.known = NOW_TICK() + D.late; break end end end
+          if G and NOW_TICK() >= D.done then local l = { G.aim }; if D.mark % 64 >= 32 and NOW_TICK() >= D.known then for k = 1, math.min(#G.extra, W.limit - 1) do table.insert(l, G.extra[k]) end end; table.insert(D.grabs, #l); for _, n in l do D.gone[n] = true; W.shop[1][2] -= WORTH[n] end; G = nil end
+          bgo(1); if has("rob: over") then break end end; local d = D; G, D = nil, nil; return d end
+      local d = grabs(); check(table.concat(d.grabs, " ") == "3 3" and has("2 bundles for") == false and has("3 bundles for 12000") and has("3 bundles for 6000"), "half the drawer in one grab, twice, and each bundle is counted: " .. table.concat(d.grabs, " ")); check(d.mark == 1 and W.limit == 1 and W.own == 1, "what was changed for it is put back: " .. d.mark .. " " .. W.limit .. " " .. W.own)
+      check(has("known after 0") and not has("nothing was ever known"), "the kind of grab comes a little later: it waits for that")
+      d = grabs({ late = 0 }); check(table.concat(d.grabs, " ") == "3 3" and has("3 bundles for 12000") and has("3 bundles for 6000") and d.mark == 1, "known at once: half the drawer as well: " .. table.concat(d.grabs, " "))
+      d = grabs({ late = 99 }); check(table.concat(d.grabs, " ") == "1 1 1 1 1 1" and has("nothing was ever known") and has("1 bundles for 5000") and not d.marked and W.limit == 1, "never known: one at a time, nothing is changed, and the log says so: " .. table.concat(d.grabs, " "))
+      d = grabs({ mark = 33 }); check(table.concat(d.grabs, " ") == "3 3" and not d.marked, "a grab that can take several already: left as it is"); d = grabs({ no_kind = true }); check(table.concat(d.grabs, " ") == "1 1 1 1 1 1" and has("without the mark") and has("1 bundles for 5000"), "another kind of grab: one at a time, as before: " .. table.concat(d.grabs, " "))
+      d = grabs({ other = true }); check(table.concat(d.grabs, " ") == "1 1 1 1 1 1" and not d.marked, "objects it doesn't know: one at a time, nothing is changed")
+      do -- the bag between tills, as in the game on 31 December: each bundle is 5% of a bag, a till 30%, and with the last grab still going on a handover throws what is in their hand on the floor
+        local gives, opens, hands = N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2], N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2], N["TASK::_HANDOVER_ITEM_TO_PED"][2]
+        LOOT_TAG[0x0E75D177], LOOT_TAG[0x4D394EFD] = 0x57ADE6F1, 0x57ADE6F1
+        local real, there = {}, N["ENTITY::DOES_ENTITY_EXIST"][2] -- here their bag is a real one
+        for _, n in { "ENTITY::_GET_ENTITY_ATTACHED_AT_SLOT", "ENTITY::_GET_CARRIABLE_ENTITY_CARRY_TYPE", "ENTITY::_GET_INFO_FOR_ITEM_ON_ENTITY", "INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_OBJECT" } do real[n] = N[n]; N[n] = was[n] end
+        N["ENTITY::DOES_ENTITY_EXIST"][2] = function(h) return there(h) or (h ~= id(0) and W.bags[string.byte(h, 16)] ~= nil) end
+        local function rounds(start_at, o) -- start_at: bundles in their bag already
+          B = { sent = {}, own = true, fled = 0, no_robber = true }; local at, order, dropped, new = nil, {}, 0, nil
+          N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2] = function(p, m, s, k, i) assert(p == PA and k == 2); if at ~= i then at = i; table.insert(order, i); D.gone = {} end; if bag_on(PA, "back") == id(0) then new = NOW_TICK() + 45 end end
+          N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2] = function() end
+          N["TASK::_HANDOVER_ITEM_TO_PED"][2] = function(a, b, m) if G then dropped += 1 end; table.insert(order, "bag"); return hands(a, b, m) end
+          D = { gone = {}, mark = 1, grabs = {}, late = 5, known = 0 }; shopping({ { 2, 18000, 3 }, { 2, 18000, 3.2 }, { 2, 18000, 3.4 } }, o); MOD_MENU("own_tills", true); W.bags = { [50] = { on = PA, at = "back", show = true, loot = { { 0x4D394EFD, start_at } } } }
+          hold(true); l1(); hold(false); W.limit, W.own = 1, 1
+          for _ = 1, 2500 do
+            if new and NOW_TICK() >= new then new = nil; W.bags[60 + #order] = { on = PA, at = "back", show = true, loot = {} } end
+            if at and not G and W.shop[at + 1][2] > 0 then for n = 1, #WORTH do if not D.gone[n] then G = { i = at, aim = n, extra = {} }; D.done = NOW_TICK() + 25; D.known = NOW_TICK() + D.late; break end end end
+            if G and NOW_TICK() >= D.done then local l = { G.aim }; if D.mark % 64 >= 32 then for k = 1, math.min(#G.extra, W.limit - 1) do table.insert(l, G.extra[k]) end end; for _, n in l do D.gone[n] = true; W.shop[at + 1][2] -= WORTH[n] end; G = nil end
+            bgo(1); if has("rob: over") then break end end
+          local all, most = 0, 0; for _, g in W.bags do local n = 0; for _, x in g.loot do n += x[2] end; all += n; most = math.max(most, n) end
+          G, D = nil, nil; return table.concat(order, " "), dropped, all, most end
+        local order, dropped, all, most = rounds(13)
+        check(string.find(order, "^%d bag %d %d") ~= nil and has("handing you the bag, they have: back 95.0%"), "95% after a till: you get the bag before the next one: " .. order); check(all == 13 + 18 and dropped == 0 and not has("had no bag to go into"), "and all of it is in a bag: " .. all .. ", dropped: " .. dropped)
+        order, dropped, all, most = rounds(9); check(string.find(order, "^%d %d bag %d") ~= nil and dropped == 0, "the bag gets full in the middle of a till: that till first, nothing thrown on the floor: " .. order .. ", dropped: " .. dropped); check(all == 9 + 18 and not has("had no bag to go into"), "and all of it is in a bag as well: " .. all)
+        order, dropped, all, most = rounds(2); check(string.find(order, "bag", 1, true) ~= nil == false or string.find(order, "^%d %d %d bag") ~= nil, "less than 95%: they keep it and go on: " .. order)
+        order, dropped, all, most = rounds(13, { refuses = true }); check(not string.find(order, "bag", 1, true) and has("3 emptied") and all == 13 + 18 and not has("had no bag to go into"), "you have no room: they go on, and nothing is lost: " .. order .. ", " .. all)
+        for n, f in real do N[n] = f end; N["ENTITY::DOES_ENTITY_EXIST"][2] = there
+        LOOT_TAG[0x0E75D177], LOOT_TAG[0x4D394EFD] = nil, nil; N["TASK::_STUFF_ROBBERY_ITEM_FOR_PED"][2], N["SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT"][2], N["TASK::_HANDOVER_ITEM_TO_PED"][2] = gives, opens, hands
+      end
+      GRAB_RUN, PROMPT_MEMORY, GRAB_WRITE = run_was, mem_was, write_was
+    end
+    own({ no_robber = true, fled = 0 }, 9); bgo(100); check(string.find(list_of(), "^walks") ~= nil and has("a place at till 0") and not B.flees and not B.hides, "a till further away: to a place on the floor at it: " .. list_of())
+    own(); bgo(20); MOD_MENU("rob", false); bgo(5); check(B.still == false and B.deaf == false, "stopped in between: they can react to things again"); MOD_MENU("rob", true)
+    B = { left = 9000, sent = {} }; shopping({ { 2, 9000, 3 } }); MOD_MENU("own_tills", false); hold(true); l1(); hold(false); bgo(60); check(list_of() == "empties", "switched off: the tellers do it, as before: " .. list_of())
+  end
   for n in was do N[n] = was[n] end; S_DONE = true
 end
 
@@ -1611,8 +2483,8 @@ do
     if kind == 1 then add(ME); add(PA); for i in V.clerks do add(clerk(i)) end end
     if kind == 3 then for _, b in V.lies do if b.named ~= NOW_TICK() then V.names += 1; b.h, b.named = string.pack("<I4I4I8", 5000 + V.names, 0, 0), NOW_TICK() end; add(b.h) end end; return #V.set end)
   O("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", function(i) return 900 + i end); O("MISC::_DOES_ITEM_HAVE_VALID_BASE", "i32->b", function() return true end); O("MISC::_GET_ENTITY_FROM_ITEM", "i32->h", function(i) return V.set[i - 899] end)
-  O("ENTITY::GET_ENTITY_MODEL", "h->u32", function(h) local b = lying(h); return if not b then 0xBA6 elseif b.worth == 5000 then 0x171950A2 else 0x30122F21 end)
-  O("ENTITY::_GET_OBJECT_ITEM_HASH", "h->i32", function(h) local b = lying(h); return if not b then 0 elseif b.worth == 5000 then 0x0E75D177 else 0x4D394EFD end)
+  O("ENTITY::GET_ENTITY_MODEL", "h->u32", function(h) local b = lying(h); return if not b then 0xBA6 elseif b.model then b.model elseif b.worth == 5000 then 0x171950A2 else 0x30122F21 end)
+  O("ENTITY::_GET_OBJECT_ITEM_HASH", "h->i32", function(h) local b = lying(h); return if not b then 0 elseif b.item then b.item elseif b.worth == 5000 then 0x0E75D177 else 0x4D394EFD end)
   O("ENTITY::_GET_LEFTOVER_LOOT_CASH_AMOUNT", "h->i32", function() return -1 end); O("ENTITY::IS_ENTITY_ATTACHED", "h->b", function() return false end); O("ENTITY::IS_ENTITY_A_PED", "h->b", function(h) return h == ME or h == PA or clerk_of(h) ~= nil end)
   O("PED::IS_PED_HUMAN", "h->b", function() return true end); O("PED::IS_PED_INCAPACITATED", "h->b", function() return false end); O("PED::IS_PED_FATALLY_INJURED", "h->b", function() return false end)
   O("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", function() return "CIVMALE" end); O("PED::_GET_PED_ROLE", "h->u32", function() return 0 end); O("WEAPON::IS_PED_ARMED", "", function() return false end)
@@ -1671,7 +2543,85 @@ do
   check(in_bag() == 12 and has("they were going around the counter"), "four times without a bag, then one: nothing is lost: " .. sum())
   bank({ FULL_TILL, FULL_TILL, FULL_TILL, FULL_TILL }); vgo(2700)
   check(in_bag() == 20 or in_bag() == 24, "more than fits in one bag: it is full, and nothing is taken that has no place: " .. sum())
+  do -- a piece of jewellery next to a till that was just emptied (CF5C8196, 1 January): it has a size too, but it is no money
+    LOOT_TAG[0x961EDE90], LOOT_TAG[0xFAEF2A6A] = 0x3F31C960, 0x57ADE6F1
+    local function gem() return { x = 4.4, y = -0.2, z = 0.02, worth = 1900, till = 0, model = 0x41BA7EF0, item = 0x961EDE90 } end
+    bank({ FULL_TILL }, { lies = { gem() } }, own_bag()); vgo(1800)
+    check(#V.taken == 6 and #V.lies == 1 and V.lies[1].item == 0x961EDE90, "jewellery at a till isn't money: all the bundles are taken, the piece stays: " .. sum()); check(not has("item 961EDE90 of size 1900, money -1, attached false: money"), "and it isn't noted as money")
+    bank({ FULL_TILL }, { pulls = 99, gap = 2.5, lies = { gem() } }); vgo(2400)
+    check(not has("m away, item 961EDE90"), "without a bag they never go for it either: " .. sum())
+    bank({ FULL_TILL }, { lies = { { x = 4.4, y = -0.2, z = 0.02, worth = 5000, till = 0, model = 0x5150, item = 0xFAEF2A6A } } }, own_bag()); vgo(1800)
+    check(#V.taken == 7 and #V.lies == 0, "marked bills that look different are still money: " .. sum())
+    LOOT_TAG[0x961EDE90], LOOT_TAG[0xFAEF2A6A] = nil, nil
+  end
+  do -- the bundle they go for glows, one at a time, though they lie in a stack
+    local LIT, ALONE, most, lights, missed, ran, runs = nil, {}, 0, {}, 0, GRAB_RUN, 0
+    O("GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY", "h,b,v3->", function(h, on) local b = lying(h); assert(b, "only money, by the name it has now"); b.lit = on or nil; if on then lights[b] = true end; runs += 1 end)
+    O("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", function() return false end); O("ENTITY::_PREVENT_ENTITY_INTERACTION", "h,b->", function(h, on) ALONE[lying(h)] = on or nil end); O("GRAPHICS::_REMOVE_ENTITY_FROM_ENTITY_MASK", "h->", function(h) assert(ALONE[lying(h)]) end)
+    GRAB_RUN = function(at, a, b, list, c) if at == 0x17AC740 then return 0 elseif at == 0x526E340 and lying(WHO_ASKED) then return 0 elseif at == 0xC51680 then return 0 end; return ran(at, a, b, list, c) end
+    bank({ {}, {}, FULL_TILL, FULL_TILL }, nil, own_bag()); MOD_MENU("glow_things", true)
+    for _ = 1, 2400 do local before = #V.taken; local was_lit = {}; for _, b in V.lies do if b.lit then table.insert(was_lit, b) end end; vgo(1); local now = 0; for _, b in V.lies do if b.lit then now += 1 end end; most = math.max(most, now); if #V.taken > before and #was_lit ~= 1 then missed += 1 end end
+    local all = 0; for _ in lights do all += 1 end
+    check(#V.taken == 12 and most == 1, "money on the counter: the bundle they go for glows, never two: " .. most .. ", " .. sum()); check(missed == 0 and all >= 2, "one glows whenever something is taken: " .. missed .. " missed, " .. all .. " lit")
+    local left = 0; for _, b in V.lies do if b.lit then left += 1 end end; check(left == 0 and has("glow: on the money at till") and not has("turned off:"), "and none is left lit: " .. left); MOD_MENU("glow_things", false); GRAB_RUN = ran
+  end
   for n, f in was do N[n] = f or nil end; V = nil
+end
+
+-- the glow in a store: the till or the display case they go for, one at a time. As in the game a prop is called something else every frame,
+-- a case is full of things that are no part of it, and the game itself says which case or till a prop belongs to
+do
+  local was, V, F, LIT, SET, real_run, real_mem = {}, nil, nil, {}, 0, GRAB_RUN, PROMPT_MEMORY
+  local function O(name, sig, f) was[name] = N[name] or false; N[name] = { if N[name] then N[name][1] else sig, f(N[name] and N[name][2]) } end
+  local function prop(h) for _, p in V.props do if p.h == h and p.named == NOW_TICK() then return p end end; return nil end
+  local function lights(h) return prop(h) or ((h == CAR or h == VAN) and { of = "car" } or nil) end -- with the menu open the car glows as well, as before
+  O("ENTITY::_GET_ENTITIES_NEAR_POINT", "", function(old) return function(at, r, set, kind) V.set = nil; if kind ~= 3 then return old(at, r, set, kind) end
+    V.looks += 1; V.set = {}; local x, y, z = string.unpack("<fff", at); for _, p in V.props do if p.named ~= NOW_TICK() then V.names += 1; p.h, p.named = string.pack("<I4I4I8", 9000 + V.names, 0, 0), NOW_TICK() end
+      if math.sqrt((p.x - x) ^ 2 + y ^ 2 + (p.z - z) ^ 2) <= r then table.insert(V.set, p.h) end end; return #V.set end end)
+  O("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "", function(old) return function(i, set) return if V.set then 900 + i else old(i, set) end end); O("MISC::_DOES_ITEM_HAVE_VALID_BASE", "", function(old) return function(i) return V.set ~= nil or old(i) end end); O("MISC::_GET_ENTITY_FROM_ITEM", "", function(old) return function(i) return if V.set then V.set[i - 899] else old(i) end end)
+  O("ENTITY::DOES_ENTITY_EXIST", "", function(old) return function(h) local n = string.unpack("<I4", h); if n > 9000 and string.sub(h, 5) == string.rep("\0", 12) then return prop(h) ~= nil end; return old(h) end end); O("ENTITY::GET_ENTITY_COORDS", "", function(old) return function(h, ...) local p = prop(h); if p then return p.x, 0, p.z end; return old(h, ...) end end)
+  O("ENTITY::GET_ENTITY_MODEL", "", function(old) return function(h) return if prop(h) then 0xCA5E else old(h) end end); O("ENTITY::IS_ENTITY_ATTACHED", "h->b", function() return function() return false end end)
+  O("ENTITY::_GET_OBJECT_ITEM_HASH", "h->i32", function() return function() return 0 end end); O("ENTITY::_GET_LEFTOVER_LOOT_CASH_AMOUNT", "h->i32", function() return function() return -1 end end)
+  O("GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY", "h,b,v3->", function() return function(h, on, v) local p, r, g, b = lights(h), string.unpack("<fff", v); assert(p and p.of, "only a till or a case, by the name it has now"); assert(not on or (r > g * 2 and b > g), "pink"); if p.of == "car" then F.car = on or nil; return end; LIT[p.of] = on or nil; SET += 1 end end)
+  O("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", function() return function(_, k) return F.focus == true and k == 1 end end)
+  O("ENTITY::_PREVENT_ENTITY_INTERACTION", "h,b->", function() return function(h, on) F.alone[lights(h).of] = on or nil end end)
+  O("GRAPHICS::_REMOVE_ENTITY_FROM_ENTITY_MASK", "h->", function() return function(h) local p = lights(h); assert(F.alone[p.of], "first on the list, then the colour off"); F.pink[p.of] = nil end end)
+  O("GRAPHICS::_ADD_ENTITY_TO_ENTITY_MASK_WITH_INTENSITY", "h,i32,f32->", function() return function(h, channel, much) assert(channel == 5 and much > 0.4 and much < 0.95); F.pink[lights(h).of] = much end end)
+  -- each case has a place of its own in memory here, 0x1000 apart, and reads like the one the other checks know
+  local function code(of) local k, i = string.match(of, "(%d+):(%d+)"); return (if k == "11" then 0x719000000 else 0x71E000000) + tonumber(i) * 0x1000 end
+  local function plain(a) return if a >= 0x719000000 and a < 0x719010000 then 0x719000000 + a % 0x1000 else a end
+  GRAB_RUN = function(at, a, b, list, c)
+    if at == 0x17AC740 then if a == 0 then local p = prop(WHOSE); assert(W.lock == 1 and p, "asked about a prop that is there, under the lock"); return if p.of then code(p.of) else 0 end; assert(a == SITE); if b == 11 then real_run(at, a, b, list, c) end; return code(b .. ":" .. c) end
+    if at == 0x3446EA0 then return if W.at and W.at[1] == 11 then code("11:" .. W.at[2]) else 0x719999000 end
+    if at == 0x526E340 and lights(WHO_ASKED) then return 0 elseif at == 0xC51680 then V.asked = lights(WHO_ASKED); return if V.asked then 0x690000000 else 0
+    elseif at == 0x2800D50 then assert(a == 0x690000000 and W.lock == 1, string.format("the list is read under the lock: %X, %s", a, tostring(W.lock))); return if F.alone[V.asked.of] then 1 else 0 elseif at == 0x25D40F0 then assert(a == 0x760000000 and b == 7); F.slot += 1; return 0 end
+    return real_run(at, plain(a), b, list, c) end
+  PROMPT_MEMORY = function(a, size) if a == 0x690000028 then return nil elseif a == 0x7FFFF4F80000 + 0x9AAE570 then local b = buffer.create(size); ptr(b, 0, "0x0000000760000000"); return b end; return real_mem(plain(a), size) end
+  local function glow(list, o, missing) LIT, SET, F, V = {}, 0, { alone = {}, pink = {}, slot = 0 }, { props = {}, names = 0, looks = 0 }; local n = {}
+    for _, t in list do n[t[1]] = (n[t[1]] or -1) + 1; local of = t[1] .. ":" .. n[t[1]]; if not missing then table.insert(V.props, { x = t[3] + 0.3, z = -0.2, of = of }) end; for k = 1, 30 do table.insert(V.props, { x = t[3] + k / 100, z = 0 }) end end -- rings, nearer to its place than the case itself
+    shopping(list, o); MOD_MENU("glow_things", true); rgo(5) end
+  local function lit() local l = {}; for of in LIT do table.insert(l, of) end; return table.concat(l, " ") end
+  local function marks() return next(F.alone) ~= nil or next(F.pink) ~= nil end
+  local function order() hold(true); l1(); hold(false) end
+  local function fresh() return { { 11, 3, 7 }, { 11, 0, 4 }, { 11, 2, 5 }, { 2, 100, 20 } } end
+
+  glow(fresh(), { slow = 4 }); check(lit() == "" and SET == 0, "no order: nothing glows"); hold(true); check(lit() == "" and SET == 0, "the menu alone: nothing in the store glows"); l1(); hold(false)
+  local seen, goes, wrong, gaps, last = {}, {}, nil, 0, nil
+  for _ = 1, 600 do rgo(1); local now = lit(); if string.find(now, " ", 1, true) then wrong = "two at once: " .. now end; if now ~= "" and now ~= last then last = now; table.insert(seen, now) end
+    if W.at and W.task then local at = W.at[1] .. ":" .. W.at[2]; if goes[#goes] ~= at then table.insert(goes, at) end; if now ~= at then gaps += 1 end end end
+  check(#goes >= 2 and table.concat(seen, ",") == table.concat(goes, ","), "what glows is what they go for, in the same order: " .. table.concat(seen, ",") .. " / " .. table.concat(goes, ",")); check(wrong == nil, tostring(wrong)); check(gaps <= 2 * #goes, "and without a break, though its name changes in every frame: " .. gaps)
+  check(has("rob: over") and lit() == "" and not marks(), "over: off, and off focus mode's list: " .. lit()); check(has("glow: on case 2") and has("glow: off case 2") and not has("nothing to switch off"), "and the log says so"); local n = SET; rgo(60); check(SET == n, "left alone from then on")
+  glow({ { 2, 100, 3 } }, { slow = 10 }); order(); rgo(30); check(lit() == "2:0" and has("glow: on till 0"), "a till: the same: " .. lit()); local said = 0; for _, l in log do if string.find(l, "glow: on till 0", 1, true) then said += 1 end end; check(said == 1, "said once: " .. said)
+  order(); rgo(5); check(lit() == "" and not marks() and has("you told them to stop"), "you stop them: off")
+  glow(fresh(), { slow = 10 }); order(); rgo(30); check(lit() == "11:2", "at a case: " .. lit()); MOD_MENU("glow_things", false); rgo(5); check(lit() == "" and not marks() and not has("rob: over"), "switched off meanwhile: off, and they go on")
+  glow(fresh(), { slow = 10 }); order(); rgo(30); W.cut = true; rgo(5); check(lit() == "", "a cutscene: off"); W.cut = nil; rgo(5)
+  glow(fresh(), { slow = 10 }); F.focus = true; order(); rgo(30); check(lit() == "11:2" and F.alone["11:2"] and F.pink["11:2"], "in focus mode: painted pink"); n = F.slot; rgo(5); check(F.slot == n + 5, "the pink is put in its slot once every frame: " .. F.slot - n); hold(true); rgo(3); n = F.slot; rgo(5); check(F.car and F.pink.car and F.pink["11:2"] and F.slot == n + 5, "the menu open: the car glows as well, both pink, and still once a frame: " .. F.slot - n); hold(false); F.focus = false; rgo(2); check(next(F.pink) == nil and lit() == "11:2", "out of it: the usual glow only"); order(); rgo(5); check(not marks() and lit() == "", "and all off at the end")
+  glow(fresh(), { slow = 10 }); order(); rgo(30); hold(true); rgo(3); check(PICTURE_CLOCK == true, "the menu open while something of theirs glows: its wave keeps its speed"); hold(false); rgo(3); check(PICTURE_CLOCK == false, "and the clock is left alone after it")
+  glow(fresh(), { slow = 10 }); order(); rgo(30); V.props[1 + 31 * 2].x += 0.4; rgo(40); check(lit() == "11:2", "its thing was moved a bit: found again: " .. lit()); order(); rgo(5); check(lit() == "", "and off after it")
+  glow(fresh(), { slow = 10 }, true); order(); rgo(150); local told = 0; for _, l in log do if string.find(l, "glow: no thing found for case 2, 60 near it, 0000CA5E 0.01 m", 1, true) then told += 1 end end; check(SET == 0 and told == 1, "nothing there belongs to the case: nothing else is lit, said once: " .. told); check(V.looks < 90, "and it isn't looked for in every frame: " .. V.looks); check(not has("rob: over"), "they rob all the same")
+  glow(fresh(), { slow = 2 }); MOD_MENU("glow_things", false); rgo(3); order(); rgo(300); check(SET == 0 and not marks() and has("rob: over"), "switched off: nothing is ever lit")
+  check(not has("turned off:"), "and the glow turns nothing off")
+  GRAB_RUN, PROMPT_MEMORY = real_run, real_mem; for name, f in was do N[name] = f or nil end; V = nil
 end
 
 -- the survey: two places with a store, one of them never loads
@@ -1706,6 +2656,7 @@ do
   N["ENTITY::_IS_ENTITY_FROZEN"] = { "h->b", function() return frozen end }
   N["ENTITY::GET_ENTITY_HEADING"] = { "h->f32", function() return 90 end }; N["ENTITY::SET_ENTITY_HEADING"] = { "h,f32->", function(h, x) assert(h == ME and x == 90); home = true end }
   N["ENTITY::SET_ENTITY_INVINCIBLE"] = { "h,b->", function(h, on) assert(h == ME); safe = on end }
+  SAVED_FILE = nil; MOD_MENU("debugging", false); go(600); MENU_PRESS("warp_payday"); MENU_PRESS("survey"); go(5); check(SAVED_FILE == nil and places == 0 and not frozen, "Debugging off: no list of stores, and nobody is moved"); MOD_MENU("debugging", true)
   SAVED_FILE = nil; go(600); check(has("survey: 2 stores on the map") and SAVED_FILE ~= nil and places == 0, "the list is made by itself, and nobody is moved")
   MENU_PRESS("survey"); go(8); check(frozen and safe and ignored and at[1] == 1100 and at[3] == 6, "started: at the nearest one, at the map's point"); go(45); check(not frozen and filled == 1 and at[3] == -3 and at[1] < 1110 and at[1] > 1106, "loaded: down on the floor, not on the counter, away from the safe: " .. table.concat(at, " ")); go(150); check(at[1] == 1300, "written down after a few seconds, on to the next: " .. at[1]); go(480); check(home and not frozen and not safe and at[1] == 0, "the one that doesn't load is left, and back where you were")
   check(string.find(SAVED_FILE, '"site": "00000111".-"loaded": true.-"fixtures": %[0, 1, 2, 3') ~= nil and string.find(SAVED_FILE, '"site": "00000333".-"loaded": false, "tried": true') ~= nil, "both are in the file")

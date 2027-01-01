@@ -3,6 +3,8 @@
 """
 import os, pathlib, re, subprocess, sys, tempfile
 here = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(here / "tests"))
+import stores
 luau = pathlib.Path(sys.argv[1])
 build = next(p for p in (luau / "b", luau / "build") if p.exists())
 checks = (here / "tests/mod_checks.luau").read_text(encoding="utf-8")
@@ -21,7 +23,7 @@ function MOD(b)
   vise.on_tick(function(dt) MOD_TICK(dt) end); vise.on_unload(function() MOD_UNLOAD() end)
   MOD_START()
 end"""
-text = "\n".join([checks[checks.index("local J, L"):i], "function BRIDGE() ", re.sub(r"^export type", "type", bridge, flags=re.M), " end", MOD, checks[i:]])
+text = "\n".join([stores.as_luau(), checks[checks.index("local J, L"):i], "function BRIDGE() ", re.sub(r"^export type", "type", bridge, flags=re.M), " end", MOD, checks[i:]])
 out = pathlib.Path(tempfile.mkdtemp())
 (out / "all.luau").write_text(text, encoding="utf-8")
 exe = out / "checks"

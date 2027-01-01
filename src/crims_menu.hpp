@@ -147,6 +147,7 @@ static void sync_crims()
                 if (prompt != S.drive_prompt)
                     S.theirs.push_back(prompt), S.like = S.like ? S.like : kind;
             place_prompt({R2_ROW});
+            place_menu(); // the record can be new, and empty: see below
             make_row(CRIMS, R2_ROW, "CRIMS...", my_ped);
             status("crims", fmt("%d rows of the game's, and Crims", static_cast<int>(S.theirs.size())));
         } else if (S.made.count(CRIMS)) {
@@ -176,6 +177,9 @@ static void sync_crims()
                 for (const auto& [act, words] : S.rows)
                     kinds.push_back(row_for(S.pads[act]));
                 place_prompt(kinds);
+                // The game drops the record of a kind with its own row of that kind, so these can be new, without a place. What the rows
+                // hang on is made with the first of them: without a place that is your head, for as long as the page is open.
+                place_menu();
                 for (const auto& [act, words] : S.rows)
                     make_row(act, row_for(S.pads[act]), words, my_ped);
             }

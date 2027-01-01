@@ -245,6 +245,8 @@ static void press_survey(bool guards)
         return end_survey("stopped from the menu");
     if (W)
         return;
+    if (!debugging())
+        return show("Turn on Debugging first");
     const Handle my_ped = player_ped();
     if (!V.listed)
         return show("The list of stores isn't there yet, try again in a moment");
@@ -309,6 +311,8 @@ static void end_warp(bool there)
 static void press_warp(const WarpTo& to)
 {
     const Handle my_ped = player_ped();
+    if (!debugging())
+        return show("Turn on Debugging first");
     if (!V.listed)
         return show("The list of stores isn't there yet, try again in a moment");
     if (W || V.running || !alive(my_ped) || in_vehicle(my_ped) || host::mission() || in_cutscene() || swapping() || S.robbing || S.securing)
@@ -362,7 +366,7 @@ static bool warping() // true while that goes on
 static void sync_survey()
 {
     S.part = "survey";
-    if (S.broken["survey"])
+    if (S.broken["survey"] || (!debugging() && !W && !V.running)) // one that is going on ends the way it should
         return;
     if (!V.listed) {
         if (S.clock > 15)
@@ -465,4 +469,238 @@ static void sync_survey()
     float to[3] = {V.stores[static_cast<size_t>(best)].at[0], V.stores[static_cast<size_t>(best)].at[1], V.stores[static_cast<size_t>(best)].at[2] + 1};
     put_at(my_ped, to);
     show(fmt("Survey: %d done, %d to go. The same row in the menu stops it", V.done, left));
+}
+
+// For testing: a sticky bomb on the wall in front of you, made in two ways, and where each one goes, for the log. The first is the shot
+// the order to plant one uses, and no bomb was seen after it. The second takes the bomb out of your hand and makes it a live one, as a
+// mission does. Nothing is taken from you here but the one in your hand.
+constexpr double BOMB_LOOKS = 3, BOMB_WATCHED = 60; // seconds: for each way, and for them to be blown
+struct BombTest {
+    double from = 0, next = 0;
+    int way = 0; // the ways that were tried
+    Spot3 wall[2] = {}, out{}; // where they go, left and right of the middle; from the wall towards you
+    Handle bomb[2] = {};
+    Spot3 last[2] = {};
+    bool seen[2] = {}, stuck[2] = {}, gone[2] = {};
+};
+static std::optional<BombTest> B;
+
+static void press_bomb_test()
+{
+    const Handle my_ped = player_ped();
+    if (!debugging())
+        return show("Turn on Debugging first");
+    if (B && B->way < 3)
+        return;
+    if (W || V.running || !alive(my_ped) || in_vehicle(my_ped) || host::mission() || in_cutscene() || swapping() || S.robbing || S.securing)
+        return show("On foot, and not in a mission or with an order or survey running");
+    S.broken["bomb_test"] = false;
+    B = BombTest{};
+    B->from = S.clock;
+}
+
+static bool bomb_test_starts(Handle my_ped)
+{
+    const Spot3 me = place_of(my_ped);
+    const double h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", {my_ped}).f(), nx = -std::sin(h), ny = std::cos(h);
+    for (int i = 0; i < 2; i++) {
+        const double aside = i == 0 ? -0.35 : 0.35; // left, right
+        const float x = static_cast<float>(me[0] + ny * aside), y = static_cast<float>(me[1] - nx * aside), z = me[2] + 0.2F;
+        const auto hit = ray(my_ped, {static_cast<float>(x + nx * 0.6), static_cast<float>(y + ny * 0.6), z, 0}, {static_cast<float>(x + nx * 3.5), static_cast<float>(y + ny * 3.5), z, 0});
+        if (!hit) {
+            show("Stand 1 to 3 metres from a wall and face it");
+            return false;
+        }
+        B->wall[i] = hit->at;
+    }
+    B->out = {static_cast<float>(-nx), static_cast<float>(-ny), 0, 0};
+    say(fmt("bomb test: the wall is %.2f and %.2f m away, you have %d, one lies there already %s", flat(me, B->wall[0]), flat(me, B->wall[1]), your_bombs(my_ped), tf(bomb_near(B->wall[0], 10, false))));
+    return true;
+}
+static Spot3 off_wall(int i, double metres)
+{
+    return {static_cast<float>(B->wall[i][0] + B->out[0] * metres), static_cast<float>(B->wall[i][1] + B->out[1] * metres), B->wall[i][2], 0};
+}
+
+// The one in your hand, and only if it is a sticky bomb: any other gun of yours stays where it is.
+static void bomb_from_hand(Handle my_ped)
+{
+    Buf<16> weapon;
+    call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", {my_ped, weapon, 0, false});
+    const Handle held = call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX", "h,i32->h", {my_ped, 0}).h();
+    const u64 model = exists(held) ? call("ENTITY::GET_ENTITY_MODEL", "h->u64", {held}).q() : 0;
+    say(fmt("bomb test: in your hand %08X, the thing %s, its model %016llX", weapon.u(0), tf(exists(held)), static_cast<unsigned long long>(model)));
+    if (!exists(held) || (weapon.u(0) != STICKY_BOMB && model != BOMB_MODEL))
+        return show("No sticky bomb in your hand: only the first way was tried");
+    const int had = your_bombs(my_ped);
+    const Handle bomb = call("WEAPON::GET_WEAPON_OBJECT_FROM_PED", "h->h", {my_ped}).h();
+    say(fmt("bomb test: taken from your hand %s, you had %d and have %d", tf(exists(bomb)), had, your_bombs(my_ped)));
+    if (!exists(bomb))
+        return;
+    B->bomb[1] = bomb;
+    call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", {bomb, point(off_wall(1, 0.15)), false, false, true, 0.0});
+    call("WEAPON::_SHIFT_WEAPON_OBJECT_TO_PROJECTILE", "h->", {bomb});
+}
+
+static void watch_bombs(Handle my_ped)
+{
+    if (!B->bomb[0].valid()) // the game only tells in the frame it goes off
+        if (const Handle flew = call("WEAPON::_GET_PROJECTILE_LAUNCHED_BY_PED", "h->h", {my_ped}).h(); exists(flew) && !(flew == B->bomb[1]))
+            B->bomb[0] = flew, say(fmt("bomb test: way 1: the bomb is there after %.2f seconds", S.clock - B->from));
+    if (S.clock < B->next)
+        return;
+    B->next = S.clock + 0.1;
+    for (int i = 0; i < 2; i++) {
+        if (!B->bomb[i].valid() || B->gone[i])
+            continue;
+        if (!exists(B->bomb[i])) {
+            B->gone[i] = true, B->stuck[i] = false;
+            say(fmt("bomb test: way %d: gone after %.1f seconds", i + 1, S.clock - B->from));
+            continue;
+        }
+        const Spot3 at = place_of(B->bomb[i]);
+        const double moved = std::hypot(flat(at, B->last[i]), at[2] - B->last[i][2]);
+        B->stuck[i] = std::hypot(flat(at, B->wall[i]), at[2] - B->wall[i][2]) < 0.35;
+        if (!B->seen[i] || moved > 0.05)
+            say(fmt("bomb test: way %d at %.1f seconds: %.2f m from its place on the wall, %.2f m higher", i + 1, S.clock - B->from, flat(at, B->wall[i]), at[2] - B->wall[i][2]));
+        B->seen[i] = true, B->last[i] = at;
+    }
+}
+static void bombs_so_far(Handle my_ped, int way)
+{
+    const Spot3& wall = B->wall[way - 1];
+    Buf<16> found;
+    const bool any = call("MISC::GET_COORDS_OF_PROJECTILE_TYPE_WITHIN_DISTANCE", "h,u32,f32,buf,b,b->b", {my_ped, STICKY_BOMB, 50.0, found, false, false}).yes();
+    Spot3 at{};
+    std::memcpy(at.data(), found.d, 12);
+    say(fmt("bomb test: way %d: on the wall %s; the game's own search: there %s, yours %s, %s", way, tf(B->stuck[way - 1]), tf(bomb_near(wall, 0.6, false)), tf(bomb_near(wall, 0.6, true)),
+        any ? fmt("the nearest %.2f m from there, %.2f m higher", flat(at, wall), at[2] - wall[2]).c_str() : "none within 50 m"));
+}
+
+static void sync_bomb_test()
+{
+    S.part = "bomb_test";
+    if (!B || S.broken["bomb_test"])
+        return;
+    const Handle my_ped = player_ped();
+    if (!debugging() || !alive(my_ped) || host::mission() || in_cutscene() || swapping())
+        return B.reset();
+    const double since = S.clock - B->from;
+    if (B->way == 0) {
+        if (!bomb_test_starts(my_ped))
+            return B.reset();
+        B->way = 1;
+        call("MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY", "v3,v3,i32,b,u32,h,b,f32,b,h,h->", {point(off_wall(0, 0.3)), point(off_wall(0, -0.3)), 1, true, STICKY_BOMB, my_ped, true, -1.0, false, my_ped, my_ped});
+        show("Bomb test: the first one, on the left");
+        return;
+    }
+    if (B->way == 2 && B->bomb[1].valid() && since < BOMB_LOOKS + 0.15 && exists(B->bomb[1])) // on to the wall
+        call("ENTITY::SET_ENTITY_VELOCITY", "h,v3->", {B->bomb[1], point(B->out[0] * -3, B->out[1] * -3, 0)});
+    watch_bombs(my_ped);
+    if (B->way == 1 && since >= BOMB_LOOKS) {
+        bombs_so_far(my_ped, 1);
+        B->way = 2;
+        show("Bomb test: the second one, on the right");
+        bomb_from_hand(my_ped);
+    } else if (B->way == 2 && since >= BOMB_LOOKS * 2) {
+        bombs_so_far(my_ped, 2);
+        B->way = 3;
+        const auto word = [](int i) { return B->stuck[i] ? "on the wall" : B->bomb[i].valid() && !B->gone[i] ? "not on the wall" : "no bomb"; };
+        show(fmt("Left: %s. Right: %s. Get back and blow them", word(0), word(1)));
+    } else if (B->way == 3 && since > BOMB_LOOKS * 2 + BOMB_WATCHED) {
+        say(fmt("bomb test: over, still there: way 1 %s, way 2 %s", tf(B->bomb[0].valid() && !B->gone[0]), tf(B->bomb[1].valid() && !B->gone[1])));
+        B.reset();
+    }
+}
+
+// For testing: does an explosion the mod makes open a door that only opens with explosives? First how you hold a bomb of yours, then,
+// once you and your partner are far enough away, the explosion of a sticky bomb, and that of a breaching charge if the door is still shut.
+constexpr double BLOW_FAR = 10, BLOW_WAITS = 60, BLOW_LOOKS = 2; // metres; seconds: for you to get back, and before the door is looked at
+constexpr int BLOWS[2] = {1, 58}; // eExplosionTag: STICKYBOMB, BREACHING_CHARGE
+struct BlowTest {
+    double from = 0, next = 0, blew = NEVER;
+    int held = 0, tried = 0; // times your hand was looked at; explosions made
+    bool ready = false, told = false, seen = false;
+    Securing::Door door;
+    Spot3 at{};
+};
+static std::optional<BlowTest> K;
+
+static void press_blow_test()
+{
+    const Handle my_ped = player_ped();
+    if (!debugging())
+        return show("Turn on Debugging first");
+    if (K)
+        return K.reset(), show("Stopped, nothing goes off");
+    if (B || W || V.running || !alive(my_ped) || in_vehicle(my_ped) || host::mission() || in_cutscene() || swapping() || S.robbing || S.securing)
+        return show("On foot, and not in a mission or with an order or survey running");
+    const u32 site = store_here(my_ped);
+    const auto door = site ? door_you_mean(site, my_ped) : std::nullopt;
+    if (!door || !wants_bomb(*door))
+        return show("The nearest locked door has to be one that only opens with explosives");
+    S.broken["blow_test"] = false;
+    K = BlowTest{};
+    K->from = S.clock, K->door = *door;
+    // on the door, on your side of it, as high as your hips
+    const Spot3 me = place_of(my_ped), &mid = door->middle, &side = door->front[flat(door->sides[0], me) < flat(door->sides[1], me) ? 0 : 1];
+    const double out = std::max(0.01, flat(side, mid));
+    K->at = {static_cast<float>(mid[0] + (side[0] - mid[0]) / out * 0.1), static_cast<float>(mid[1] + (side[1] - mid[1]) / out * 0.1), me[2], 0};
+    say(fmt("blow test: door %016llX, flags %08X, %.1f m from you", static_cast<unsigned long long>(door->id), door_flags(door->id), flat(mid, me)));
+}
+
+static void sync_blow_test()
+{
+    S.part = "blow_test";
+    if (!K || S.broken["blow_test"])
+        return;
+    const Handle my_ped = player_ped(), partner = partner_now();
+    if (!debugging() || !alive(my_ped) || host::mission() || in_cutscene() || swapping() || S.robbing || S.securing)
+        return say("blow test: stopped"), K.reset();
+    const u64 id = K->door.id;
+    if (K->blew != NEVER) {
+        K->seen = K->seen || call("FIRE::IS_EXPLOSION_IN_SPHERE", "i32,v3,f32->b", {BLOWS[K->tried - 1], point(K->at), 3.0}).yes();
+        if (S.clock - K->blew < BLOW_LOOKS)
+            return;
+        const u32 flags = door_flags(id);
+        const bool locked = is_locked(id), open = flags != 0 && (!locked || (flags & (DOOR_BROKEN | 0x80000)) != 0); // 0x80000: broken, for _IS_BROKEN_DOOR
+        say(fmt("blow test: kind %d: the explosion was seen %s; the door: flags %08X, locked %s, open by %.2f, its thing is there %s", BLOWS[K->tried - 1], tf(K->seen), flags, tf(locked), open_by(id), tf(exists(K->door.prop))));
+        K->blew = NEVER, K->seen = false;
+        if (open || K->tried == 2) {
+            show(open ? "The explosion opened the door" : "The door stayed shut, both times");
+            return K.reset();
+        }
+        show("Still shut. Stay back, one more");
+    }
+    if (!K->ready) { // your hand, three times
+        if (S.clock < K->next)
+            return;
+        K->next = S.clock + 0.2;
+        Buf<16> weapon;
+        call("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", {my_ped, weapon, 0, false});
+        const bool holds = weapon.u(0) == STICKY_BOMB;
+        if (holds)
+            note_hand("yours", my_ped, call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX", "h,i32->h", {my_ped, 0}).h());
+        else
+            say("blow test: no sticky bomb in your hand, how you hold it isn't known");
+        if (holds && ++K->held < 3)
+            return;
+        K->ready = true;
+        show(fmt("Get %.0f metres back from the door, then it goes off", BLOW_FAR));
+    }
+    if (S.clock - K->from > BLOW_WAITS) {
+        show("Nothing went off: you stayed too near");
+        return K.reset();
+    }
+    if (flat(place_of(my_ped), K->at) < BLOW_FAR)
+        return;
+    if (alive(partner) && flat(place_of(partner), K->at) < BLOW_FAR) {
+        if (!K->told)
+            K->told = true, show("Your partner is still too near the door");
+        return;
+    }
+    const int kind = BLOWS[K->tried++];
+    say(fmt("blow test: kind %d goes off, the door: flags %08X", kind, door_flags(id)));
+    K->blew = S.clock;
+    call("FIRE::ADD_OWNED_EXPLOSION", "h,v3,i32,f32,b,b,f32->", {my_ped, point(K->at), kind, 1.0, true, false, 1.0});
 }

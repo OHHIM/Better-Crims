@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define VISE_ABI_MAJOR 1
-#define VISE_ABI_MINOR 10
+#define VISE_ABI_MINOR 11
 
 #if defined(_WIN32)
 #  define VISE_CALL __cdecl
@@ -143,6 +143,15 @@ enum {
     VISE_GRADIENT_VERTICAL   = 1  /* Top (r0..a0) -> Bottom (r1..a1) */
 };
 
+/* Game-native backdrop presets for vise_draw_api_v1::draw_game_backdrop (ABI 1.11). */
+enum {
+    VISE_BACKDROP_SETTINGS    = 0, /* Native Settings diagonal plum gradient + 3-palm art */
+    VISE_BACKDROP_ALERT_PALMS = 1, /* Full-screen alert palm silhouette */
+    VISE_BACKDROP_FENCE       = 2, /* Full-screen alert barbed-wire fence silhouette */
+    VISE_BACKDROP_POOL        = 3, /* Full-screen alert pool float silhouette */
+    VISE_BACKDROP_FLAMINGOS   = 4  /* Full-screen alert flamingos silhouette */
+};
+
 typedef struct vise_draw_api_v1 {
     uint32_t size; /* sizeof(vise_draw_api_v1) */
     void *ctx;
@@ -241,6 +250,15 @@ typedef struct vise_draw_api_v1 {
     void (VISE_CALL *destroy_canvas)(
         void *ctx,
         uint32_t canvas_id);
+
+    /* ABI 1.11: draws a cached game-native backdrop artwork texture (preset 0 =
+     * Settings/Warning Vice palm silhouette) with aspect-preserving right-bottom
+     * cover fit, tinted by (r, g, b, a). Returns 1 if drawn, 0 if unavailable. */
+    int32_t (VISE_CALL *draw_game_backdrop)(
+        void *ctx,
+        uint32_t preset,
+        float x, float y, float w, float h,
+        float r, float g, float b, float a);
 } vise_draw_api_v1;
 
 /* Per-frame 2D overlay / HUD draw callback invoked on the overlay render thread
@@ -317,8 +335,9 @@ typedef enum vise_pause_icon_kind {
 } vise_pause_icon_kind_t;
 
 typedef enum vise_pause_entry_flags {
-    VISE_PAUSE_ENTRY_FLAG_NONE = 0u,      /* Default: listed in VISE Plugins */
-    VISE_PAUSE_ENTRY_FLAG_TOP_LEVEL = 1u << 0u /* Place directly at top level of Pause Menu */
+    VISE_PAUSE_ENTRY_FLAG_NONE = 0u,            /* Default: listed in VISE Plugins */
+    VISE_PAUSE_ENTRY_FLAG_TOP_LEVEL = 1u << 0u, /* Place directly at top level of Pause Menu */
+    VISE_PAUSE_ENTRY_FLAG_BUNDLED = 1u << 1u    /* Force listing inside VISE Plugins */
 } vise_pause_entry_flags_t;
 
 typedef struct vise_pause_entry_desc_v1 {
@@ -702,6 +721,13 @@ typedef vise_status_t (VISE_CALL *vise_plugin_entry_fn)(
  * after init has returned VISE_OK, before the session or module is destroyed. */
 typedef void (VISE_CALL *vise_plugin_shutdown_fn)(const vise_host_api_v1 *host);
 
+/* Optional vise_plugin_start_early export, for hooks that must be in place
+ * before the game reads its startup files. Called once, as soon as VISE has
+ * found the game in memory and seconds before vise_plugin_init. There is no
+ * host table yet: only the image is known. Keep it short; the game does not
+ * wait for it. *image and its build view are valid during the call only. */
+typedef void (VISE_CALL *vise_plugin_start_early_fn)(const vise_target_image_info_v1 *image);
+
 #ifdef __cplusplus
 #define VISE_PLUGIN_ENTRY_LINKAGE extern "C"
 #else
@@ -713,6 +739,9 @@ typedef void (VISE_CALL *vise_plugin_shutdown_fn)(const vise_host_api_v1 *host);
 
 #define VISE_PLUGIN_SHUTDOWN \
     VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_shutdown
+
+#define VISE_PLUGIN_START_EARLY \
+    VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_start_early
 
 static inline int vise_handle_valid(vise_handle_t handle)
 {

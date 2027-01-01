@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Better Crims live</title>
+<style>
+:root{color-scheme:dark;--bg:#141015;--panel:#1d171f;--line:#352b38;--text:#f3ecf2;--dim:#ab9dab;--pink:#ff4f9d;--ok:#6fd39a;--bad:#ffb14a}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;height:100vh;display:grid;grid-template-columns:330px 1fr;background:var(--bg);color:var(--text);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+aside{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}aside header{padding:18px 18px 12px}h1{font-size:18px;margin:0 0 12px}
+#tabs{display:flex;gap:4px}#tabs button{flex:1;padding:8px 4px;border:0;border-bottom:3px solid var(--line);background:none;color:var(--dim);font:inherit;font-size:14px;cursor:pointer}#tabs button[aria-selected=true]{color:var(--text);border-color:var(--pink);font-weight:600}
+#state{margin:12px 0 0;font-size:13.5px;color:var(--dim)}#state b{color:var(--text)}#state .bad{color:var(--bad)}progress{width:100%;height:6px;margin-top:8px;accent-color:var(--pink)}
+input[type=search]{width:100%;margin-top:10px;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;color:inherit;font:inherit}label{display:flex;gap:8px;align-items:center;font-size:13.5px;margin-top:10px}label input{accent-color:var(--pink)}
+.pink{background:var(--pink);color:#22000f;border:0;border-radius:6px;padding:8px 16px;font:inherit;font-weight:600;cursor:pointer}.pink:disabled{opacity:.45;cursor:default}#run{width:100%;margin-top:10px}
+#list{overflow:auto;flex:1;padding:0 8px 12px}#list h2{font-size:13px;color:var(--dim);font-weight:600;margin:14px 10px 4px}
+#list button,#list p{display:block;width:100%;margin:0;text-align:left;padding:7px 10px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;font-size:14px}#list button{cursor:pointer}#list p{color:var(--dim);font-size:13px;padding:3px 10px}
+#list button:hover{background:var(--panel)}#list button[aria-current=true]{background:#43203a}#list .bad{color:var(--bad)}
+main{display:flex;flex-direction:column;min-width:0;min-height:0;padding:18px 22px;gap:12px;overflow:auto}#title{font-size:19px;font-weight:600;margin:0;min-height:1.4em}canvas{width:100%;flex:1 1 300px;min-height:220px;background:var(--panel);border-radius:8px}
+#bar{display:flex;gap:12px;align-items:center}#play{min-width:84px}#bar select{background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit}#bar input{flex:1;accent-color:var(--pink)}#time{font-variant-numeric:tabular-nums;color:var(--dim);min-width:92px;text-align:right}
+:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+#below{display:grid;grid-template-columns:1fr 1fr;gap:22px;height:190px;flex:none}#below section{min-height:0;display:flex;flex-direction:column}#below h2,#close h2{font-size:14px;margin:0 0 6px}#below ul{margin:0;padding:0;list-style:none;overflow:auto;font-size:13.5px}#below li{padding:2px 0;color:var(--dim)}#log li:last-child{color:var(--text)}li.ok{color:var(--ok)!important}li.bad{color:var(--bad)!important}
+#whole{display:flex;flex-direction:column;flex:1;min-height:0;gap:10px}#maphead{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:36px}#doing{margin:0;font-size:19px;font-weight:600}#zoom{display:flex;gap:6px;flex:none}#zoom button{background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:6px;min-width:36px;padding:6px 10px;font:inherit;cursor:pointer}#key{margin:0;color:var(--dim);font-size:13px}
+#close{max-width:860px}#close p{max-width:70ch}#close table{border-collapse:collapse;width:100%;margin:14px 0 22px}#close th,#close td{text-align:left;padding:9px 12px 9px 0;border-bottom:1px solid var(--line);vertical-align:top}#close th{color:var(--dim);font-size:13px}#close td.ok{color:var(--ok)}#close td.bad{color:var(--bad)}#close ul{padding-left:20px;max-width:70ch}
+@media(max-width:800px){body{grid-template-columns:1fr;height:auto}aside{max-height:360px;border:0}#below{grid-template-columns:1fr;height:auto}main{min-height:90vh}}
+</style></head><body>
+<aside><header><h1>Better Crims live</h1><div id="tabs" role="tablist"><button role="tab" data-tab="map">Live map</button><button role="tab" data-tab="game">Orders</button><button role="tab" data-tab="tests">Tests</button><button role="tab" data-tab="close">How close</button></div>
+<div id="state" aria-live="polite"></div><div id="testbox"><progress id="much" max="1" value="0"></progress><button id="run" class="pink">Run the tests now</button><label><input type="checkbox" id="follow" checked>Show each test as it runs</label><input type="search" id="find" placeholder="Search" aria-label="Search the tests"></div></header><nav id="list"></nav></aside>
+<main><div id="whole" hidden><div id="maphead"><p id="doing"></p><div id="zoom"><button aria-label="Zoom out">−</button><button aria-label="Zoom in">+</button><button id="forget" title="Clears the walls within 40 metres of you, also the remembered ones">Forget this place</button></div></div><canvas id="world" role="img" aria-label="The game around you seen from above"></canvas><p id="key"></p></div><div id="view" style="display:contents"><p id="title"></p><canvas id="map" role="img" aria-label="The store seen from above"></canvas>
+<div id="bar"><button id="play" class="pink">Pause</button><input type="range" id="seek" min="0" step="0.01" aria-label="Time"><span id="time"></span><select id="speed" aria-label="Speed"><option value="0.5">Half speed</option><option value="1" selected>Normal speed</option><option value="3">3 times faster</option></select></div>
+<div id="below"><section><h2>What the mod writes in its log</h2><ul id="log"></ul></section><section><h2 id="righthead"></h2><ul id="checks"></ul></section></div></div>
+<div id="close" hidden></div></main>
+<script>
+const $ = i => document.getElementById(i), map = $("map"), g = map.getContext("2d");
+// A scene, from the game or from a test: frames { t, p: [x, y, facing], me: [x, y], who: [{ n, kind, x, y, chosen, target, down }], gun, ... }, log [t, text], checks [t, ok, text], walls. t in seconds.
+let tab = "", s = null, at = 0, playing = true, last = 0, view = null, shown = "", pace = 1;
+const tests = { id: null, next: 0, scenes: [], plain: [], passed: 0, failed: 0, before: +(localStorage.total || 0), running: false, note: "", end: null, version: "", queue: [] };
+const game = { id: null, next: 0, orders: [], version: "", said: "" };
+const end = () => s && s.frames.length ? s.frames[s.frames.length - 1].t : 0, live = () => tab === "game" && s && !s.over;
+
+function from_test(q) {
+  const t0 = q.f[0][0], sec = t => (t - t0) / 30, guard = q.staff ? "staff" : "guard";
+  return { test: q, title: q.checks[0][2], over: true, walls: [], store: { props: q.f[0][11] !== null, narrow: q.narrow }, guards: q.f[0][3] !== null && q.f[0][11] === null,
+    note: q.blocked ? "In this test the pretend game says he can't see the guard." : "", log: q.log.map(l => [sec(l[0]), l[1].replace("[BC] ", "")]), checks: q.checks.map(c => [sec(c[0]), c[1], c[2]]), bad: q.checks.some(c => !c[1]),
+    frames: q.f.map(f => ({ t: sec(f[0]), p: [f[1], f[2], null], me: [f[6], 0], gun: f[7], fired: f[8] ? sec(f[8]) : null, locked: f[10], alarm: f[11], tape: f[12], who: [
+      f[3] !== null && { n: 1, kind: guard, x: f[3], y: .5, target: true, down: f[9], chosen: f[13] }, f[4] !== null && { n: 2, kind: q.two ? "guard" : "customer", x: f[4], y: 0, chosen: f[14] }, f[5] !== null && { n: 3, kind: "guard", x: f[5], y: 0, chosen: f[15] }].filter(Boolean) })) };
+}
+const clock = l => { const m = /^(\d+):(\d+):([\d.]+)/.exec(l); return m ? m[1] * 3600 + m[2] * 60 + +m[3] : 0; };
+function game_line(l) {
+  const now = clock(l), text = l.replace(/^\S+\s+\S+\s+/, "").replace("[BC] ", ""); let m, o = game.orders[game.orders.length - 1];
+  if (m = /Better Crims (\d+\.\d+\.\d+)/.exec(l)) game.version = m[1];
+  game.said = l.slice(0, 8);
+  if (text.startsWith("secure: ordered")) { if (o) o.over = true; o = { game: true, title: "Order at " + l.slice(0, 8), from: now, frames: [], log: [], checks: [], walls: [], over: false, shots: [], gun: false }; game.orders.push(o); fresh_order = o; }
+  if (!o || o.over) return;
+  const t = now - o.from;
+  if (m = /^track: [\d.]+ P(\S+) Y(\S+)(.*)$/.exec(text)) {
+    const [x, y, h] = m[1].split(",").map(Number), who = [...m[3].matchAll(/ ([GC])(\d+)([*!d]*):(-?[\d.]+),(-?[\d.]+)/g)].map(w => ({ n: +w[2], kind: w[1] === "G" ? "guard" : "customer", chosen: w[3].includes("*"), target: w[3].includes("!"), down: w[3].includes("d"), x: +w[4], y: +w[5] }));
+    o.frames.push({ t, p: [x, y, h], me: m[2].split(",").map(Number), who, gun: o.gun, fired: o.fired ?? null }); return;
+  }
+  if (m = /^track (high|low): (-?[\d.]+),(-?[\d.]+) (.*)$/.exec(text)) { o.walls.push({ low: m[1] === "low", x: +m[2], y: +m[3], far: m[4].split(" ").map(v => v === "-" ? null : v / 10) }); return; }
+  if (/gun out after/.test(text)) o.gun = true;
+  if (/^shots: your partner fired/.test(text)) o.fired = t;
+  if (/^(secure|shots|text)/.test(text)) o.log.push([t, text]);
+  if (/guard is down|again later|left alone|no place with|steps to a place|in the line of the shot|no gun in their|within 5 m/.test(text)) o.checks.push([t, !/again later|left alone|no place with|no gun in their/.test(text), text.replace(/^secure: /, "")]);
+  if (/^secure: over/.test(text)) { o.over = true; o.title += ": " + text.replace(/^.*tapes: /, ""); }
+}
+let fresh_order = null;
+// The floor and where it stops (walls, counters, posts) come from the game's own files, in squares of 128 m, see floor.py. People and loose things come live.
+const files = new Map(), TILE = 128, tile = v => Math.floor(v / TILE) + 256, pen = document.createElement("canvas").getContext("2d");
+let reading = false;
+async function read_floor() { // the squares within 60 m of you, one at a time, the one you are in first
+  if (reading || !now.me) return; const [mx, my] = now.me, x0 = tile(mx), y0 = tile(my), want = [[x0, y0]];
+  for (const dx of [-60, 0, 60]) for (const dy of [-60, 0, 60]) want.push([tile(mx + dx), tile(my + dy)]);
+  for (const [k, f] of files) if (Math.abs(f.x - x0) > 2 || Math.abs(f.y - y0) > 2 || f.wrong && performance.now() - f.t > 60000) files.delete(k);
+  const next = want.find(([x, y]) => !files.has(x + "," + y)); if (!next) return; reading = true; const [x, y] = next, f = { x, y, levels: [], wrong: "", t: 0 };
+  try { const r = await fetch(`/floor?x=${x}&y=${y}`), got = await r.json(); f.wrong = got.levels ? "" : got.wrong || "this window is an old one, start “Live page” again";
+    for (const [z, l] of Object.entries(got.levels || {})) { const floor = new Path2D(), line = new Path2D(); for (const s of l.floor) { floor.moveTo(s[0], s[1]); for (let i = 2; i < s.length; i += 2) floor.lineTo(s[i], s[i + 1]); floor.closePath(); } for (const s of l.line) line.moveTo(s[0], s[1]), line.lineTo(s[2], s[3]); f.levels.push({ z: +z, floor, line }); }
+  } catch { f.wrong = "it can't be read"; }
+  f.t = performance.now(); f.levels.sort((a, b) => a.z - b.z); files.set(x + "," + y, f); reading = false; sheet.is = "";
+  for (const [key, c] of now.cells) if (known(c.x, c.y) && (!c.thing || !on_floor(c.x, c.y, c.z))) now.cells.delete(key), delete now.fresh[key];
+}
+const sheet = { canvas: document.createElement("canvas"), is: "", x: 0, y: 0 }, EDGE = 240; // the floor is thousands of shapes: drawn once, a bit larger than the screen, and again only when you come near its edge
+function draw_floor(q, r, w, h, me, k, z, off) {
+  const is = [r, w, h, k, Math.round(z * 2)].join(), W = w + 2 * EDGE, H = h + 2 * EDGE;
+  if (sheet.is !== is || Math.abs(me[0] - sheet.x) * k > EDGE || Math.abs(me[1] - sheet.y) * k > EDGE) {
+    sheet.is = is; [sheet.x, sheet.y] = me; sheet.canvas.width = Math.round(W * r); sheet.canvas.height = Math.round(H * r); const s = sheet.canvas.getContext("2d"); s.setTransform(k * r, 0, 0, -k * r, (W / 2 - me[0] * k) * r, (H / 2 + me[1] * k) * r);
+    for (const mine of [false, true]) for (const f of files.values()) for (const l of f.levels) { // other floors first, dark, then the one you are on
+      const up = l.z + .5 - (z - 1); if (same_floor(l, z) !== mine || up > 3 || up < -8) continue;
+      s.fillStyle = mine ? "#3a2f3e" : "#251e28"; s.fill(l.floor); s.strokeStyle = mine ? "#cdbfcb" : "#4a3f4d"; s.lineWidth = (mine ? 2 : 1) / k; s.stroke(l.line); }
+    sheet.drawn = (sheet.drawn || 0) + 1;
+  }
+  q.globalAlpha = off ? .4 : 1; q.drawImage(sheet.canvas, (sheet.x - me[0]) * k - EDGE, (me[1] - sheet.y) * k - EDGE, W, H);
+}
+const known = (x, y) => files.get(tile(x) + "," + tile(y))?.levels.length > 0, same_floor = (l, z) => Math.abs(l.z + .5 - (z - 1)) < 1.6; // you are measured a metre above the floor
+const on_floor = (x, y, z) => files.get(tile(x) + "," + tile(y)).levels.some(l => same_floor(l, z) && pen.isPointInPath(l.floor, x, y)); // what stands there isn't in the files, so it can move
+// The live map: what the mod writes five times a second. Where the files say nothing, the walls it measured are kept in squares of 20 cm, so the place fills up as you walk. live.py remembers them for the next time: walls at once, things once they were there in three starts, people never. Vehicles aren't drawn at all: a moving one is only a few loose spots.
+const now = { map: null, age: 1e9, old: null, came: 0, cells: new Map(), rounds: new Set(), fresh: {}, loaded: null, zoom: +(localStorage.zoom || 26) }, CELL = .2;
+function keep_walls(m) {
+  if (now.map && m.at < now.map.at - 1 || now.me && Math.hypot(m.me[0] - now.me[0], m.me[1] - now.me[1]) > 40) now.cells.clear(), now.rounds.clear(), now.loaded = null; // another start, or somewhere else at once
+  now.me = m.me; if (!now.loaded || Math.hypot(m.me[0] - now.loaded[0], m.me[1] - now.loaded[1]) > 25) load_places();
+  for (const q of m.around) { if (now.rounds.has(q.n)) continue; now.rounds.add(q.n); if (now.rounds.size > 400) now.rounds.delete(now.rounds.values().next().value);
+    q.far.forEach((d, i) => { if (!d) return; // a loose thing is gone once three rays went through where it was
+      const a = (i + q.turn) * Math.PI * 2 / q.far.length, c = Math.cos(a), s = Math.sin(a), to = Math.abs(d % 10000) / 10 - .5; let was = "";
+      for (let l = .4; l < to; l += CELL) { const key = Math.round((q.at[0] + c * l) / CELL) + "," + Math.round((q.at[1] + s * l) / CELL) + "," + Math.round(q.at[2] / 3) + "," + q.low, there = key !== was && now.cells.get(was = key); if (there && there.thing && !there.saved && ++there.missed > 2) now.cells.delete(key); } });
+    q.far.forEach((d, i) => { if (!d || d <= -10000) return; const a = (i + q.turn) * Math.PI * 2 / q.far.length, x = q.at[0] + Math.cos(a) * Math.abs(d) / 10, y = q.at[1] + Math.sin(a) * Math.abs(d) / 10, z = q.at[2]; if (known(x, y) && (d > 0 || !on_floor(x, y, z))) return; const key = Math.round(x / CELL) + "," + Math.round(y / CELL) + "," + Math.round(z / 3) + "," + q.low;
+      const saved = now.cells.get(key)?.saved; now.cells.delete(key); now.cells.set(key, { x, y, z, low: q.low, thing: d < 0, saved, seen: 1, missed: 0, t: performance.now() }); if (!known(x, y)) now.fresh[key] = [z, d < 0 ? 1 : 0]; else delete now.fresh[key]; });
+  }
+  const t = performance.now(); for (const [k, c] of now.cells) if ((c.thing && !c.saved && t - c.t > 120000) || Math.hypot(c.x - m.me[0], c.y - m.me[1]) > 90 || now.cells.size > 80000) now.cells.delete(k); // things can move, walls can't
+  join_marks(m);
+}
+async function load_places() { // what is remembered from other times, around you
+  const at = now.loaded = now.me; try { const r = await (await fetch(`/places?x=${at[0]}&y=${at[1]}`)).json(); if (now.loaded !== at) return;
+    for (const [k, [z, thing]] of Object.entries(r)) { const [x, y, , low] = k.split(",").map(Number), c = now.cells.get(k); if (c) c.saved = 1; else now.cells.set(k, { x: x * CELL, y: y * CELL, z, low, thing: !!thing, saved: 1, t: performance.now() }); }
+  } catch {}
+}
+async function send_places() { const cells = now.fresh; if (Object.keys(cells).length) { now.fresh = {}; try { await fetch("/keep", { method: "POST", body: JSON.stringify({ cells }) }); } catch { now.fresh = { ...cells, ...now.fresh }; } } setTimeout(send_places, 10000); }
+async function forget_places() { now.cells.clear(); now.fresh = {}; if (now.me) try { await fetch("/forget", { method: "POST", body: JSON.stringify({ x: now.me[0], y: now.me[1] }) }); } catch {} }
+async function poll_map() {
+  try { const got = await fetch("/map"), r = await got.json(); now.stale = got.status === 404; now.age = r.map ? r.age : 1e9;
+    if (r.map && r.map.at !== now.map?.at) { if (r.map.people) { keep_walls(r.map); read_floor(); now.old = now.map?.people ? now.map : null; now.came = performance.now(); } now.map = r.map; }
+    if (tab === "map") side();
+  } catch { now.age = 1e9; if (tab === "map") $("state").textContent = "The live page has stopped. Start “Live page” again."; }
+  setTimeout(poll_map, 200);
+}
+// What was measured, as lines: every spot joined to those of the same kind within half a metre.
+let marks = [], joined = 0;
+function join_marks(m) {
+  if (now.cells.size > 1500 && performance.now() - joined < 1000) return; joined = performance.now();
+  const by = {};
+  for (const [key, c] of now.cells) {
+    if (Math.abs(c.z - m.me[2]) > 1.8 || c.saved && known(c.x, c.y)) continue;
+    const style = c.low ? "#8a7448" : c.thing ? "#86aaa4" : "#cdbfcb", old = c.seen ? 1 : .55, path = (by[style + old] ||= { style, old, low: c.low, path: new Path2D() }).path, [i, j, z, low] = key.split(",").map(Number);
+    path.moveTo(c.x, c.y); path.lineTo(c.x + .01, c.y);
+    for (let di = 0; di < 3; di++) for (let dj = di ? -2 : 1; dj < 3; dj++) { const o = now.cells.get((i + di) + "," + (j + dj) + "," + z + "," + low); if (o && o.thing === c.thing && Math.hypot(o.x - c.x, o.y - c.y) < .5) path.moveTo(c.x, c.y), path.lineTo(o.x, o.y); }
+  }
+  marks = Object.values(by).sort((a, b) => b.low - a.low);
+}
+function map_state() {
+  const m = now.map; if (now.stale) return "Close the black window of the live page and start “Live page” again."; if (!m || now.age > 1e8) return "No live map yet. In the game: the settings of Better Crims, the part for testing, switch on “Live map”.";
+  if (m.wait === "off") return "The live map is switched off in the game."; if (now.age > 3) return "The game is paused or closed."; if (m.wait) return "Waiting: " + m.wait + "."; return "";
+}
+function draw_map() {
+  const c = $("world"), q = c.getContext("2d"), r = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight; if (!w) return; if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) c.width = Math.round(w * r), c.height = Math.round(h * r);
+  q.setTransform(r, 0, 0, r, 0, 0); q.clearRect(0, 0, w, h); const m = now.map, off = map_state();
+  const say = (t, x, y, colour = "#f3ecf2") => { q.font = "600 13px 'Segoe UI',system-ui,sans-serif"; q.textAlign = "center"; q.lineWidth = 4; q.strokeStyle = "#1d171f"; q.strokeText(t, x, y); q.fillStyle = colour; q.fillText(t, x, y); };
+  if (!m?.people) { say(off, w / 2, h / 2); return; }
+  const part = now.old ? Math.min(1, (performance.now() - now.came) / 220) : 1, mix = (a, b) => a && Math.hypot(a[0] - b[0], a[1] - b[1]) < 3 ? [a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part] : b;
+  const me = mix(now.old?.me, m.me), k = now.zoom, X = x => w / 2 + (x - me[0]) * k, Y = y => h / 2 - (y - me[1]) * k, inside = (x, y) => X(x) > -20 && X(x) < w + 20 && Y(y) > -20 && Y(y) < h + 20;
+  draw_floor(q, r, w, h, me, k, m.me[2], off); q.globalAlpha = off ? .4 : 1; q.strokeStyle = known(...me) ? "#43384a" : "#261f29"; q.lineWidth = 1; const step = k < 14 ? 5 : 1; q.beginPath(); for (let x = Math.ceil((me[0] - w / 2 / k) / step) * step; X(x) < w; x += step) q.moveTo(X(x), 0), q.lineTo(X(x), h); for (let y = Math.ceil((me[1] - h / 2 / k) / step) * step; Y(y) > 0; y += step) q.moveTo(0, Y(y)), q.lineTo(w, Y(y)); q.stroke();
+  q.save(); q.translate(w / 2 - me[0] * k, h / 2 + me[1] * k); q.scale(k, -k); q.lineCap = q.lineJoin = "round"; q.lineWidth = Math.max(2.5, .12 * k) / k;
+  for (const l of marks) q.globalAlpha = (off ? .4 : 1) * l.old, q.strokeStyle = l.style, q.stroke(l.path); q.restore();
+  if (off ? 0 : !known(...me)) { const f = files.get(tile(me[0]) + "," + tile(me[1])); say(!f ? "Reading this place from the game's files..." : f.wrong ? "The clean map can't be read here: " + f.wrong : "The game's files have nothing here, so this is measured", w / 2, 26, "#ffb14a"); }
+  q.globalAlpha = off ? .4 : 1; const R = Math.max(5, Math.min(13, .32 * k)), who = (at, colour, name, o = {}) => { const x = X(at[0]), y = Y(at[1]);
+    if (o.glow) { q.fillStyle = `rgba(255,79,157,${.3 + .16 * Math.sin(performance.now() / 250)})`; q.beginPath(); q.arc(x, y, R * 2, 0, 7); q.fill(); }
+    if (o.faces !== undefined) { const a = o.faces * Math.PI / 180; q.strokeStyle = colour; q.lineWidth = 4; q.beginPath(); q.moveTo(x, y); q.lineTo(x - Math.sin(a) * R * 2.1, y - Math.cos(a) * R * 2.1); q.stroke(); }
+    q.beginPath(); q.arc(x, y, o.small ? R * .75 : R, 0, 7); q.lineWidth = 3; q.strokeStyle = q.fillStyle = colour; o.down ? q.stroke() : q.fill(); if (o.ring) { q.strokeStyle = "#ffffff"; q.beginPath(); q.arc(x, y, R + 4, 0, 7); q.stroke(); }
+    if (name) say(name, x, o.below ? y + R + 18 : y - R - 9); };
+  const before = new Map((now.old?.people || []).map(p => [p[0], [p[2], p[3]]])), guards = [];
+  for (const p of m.people) { const at = mix(before.get(p[0]), [p[2], p[3]]), floor = Math.abs(p[4] - m.me[2]) > 1.8, f = p[5]; if (!p[1]) { q.globalAlpha = (off ? .4 : 1) * (floor ? .3 : 1); who(at, "#e3c46b", "", { small: 1, down: f & 4 }); } else guards.push([at, p, floor]); }
+  for (const [at, p, floor] of guards) { const f = p[5]; q.globalAlpha = (off ? .4 : 1) * (floor ? .4 : 1); who(at, "#6ea8ff", "Guard " + p[0] + (floor ? ", other floor" : "") + (f & 4 ? ", down" : f & 8 ? ", gave up" : f & 16 ? ", gun out" : ""), { glow: f & 1 && !(f & 4), ring: f & 2, down: f & 4 }); }
+  q.globalAlpha = off ? .4 : 1; who(me, "#f3ecf2", "You, " + m.you, { below: 1, faces: m.me[3] }); if (m.p) who(mix(now.old?.p, m.p), "#ff4f9d", m.partner + (m.gun ? ", gun out" : ""), { faces: m.p[3] });
+  q.globalAlpha = 1; if (off) say(off, w / 2, 40);
+}
+function zoom(by) { now.zoom = Math.max(6, Math.min(80, now.zoom * by)); localStorage.zoom = now.zoom; }
+document.querySelectorAll("#zoom button").forEach((b, i) => b.onclick = () => i === 2 ? forget_places() : zoom(i ? 1.25 : .8)); $("world").addEventListener("wheel", e => { e.preventDefault(); zoom(e.deltaY < 0 ? 1.12 : .89); }, { passive: false });
+async function poll_game() {
+  try { const r = await (await fetch("/game?from=" + game.next)).json();
+    if (r.id !== game.id) { const again = game.id !== null && game.next > 0; game.id = r.id; if (again) { game.next = 0; game.orders = []; if (s && s.game) s = null; return setTimeout(poll_game, 10); } }
+    game.next = r.next; fresh_order = null; r.lines.forEach(game_line);
+    if (r.lines.length) { if (fresh_order && tab !== "map" && (tab === "game" || (fresh_order && !fresh_order.over))) { pick("game"); open(fresh_order); } if (tab === "game") side(); }
+  } catch { $("state").textContent = "The live page has stopped. Start “Live page” again."; }
+  setTimeout(poll_game, 250);
+}
+async function poll_tests() {
+  try { const r = await (await fetch("/tests?from=" + tests.next)).json();
+    let start = false;
+    for (const l of r.lines) { const m = JSON.parse(l);
+      if (m.k === "start") Object.assign(tests, { scenes: [], plain: [], passed: 0, failed: 0, running: true, cut: false, end: null, version: m.version, queue: [], note: "Getting ready" }), start = true;
+      else if (m.k === "note") tests.note = m.text;
+      else if (m.k === "count" || m.k === "check") { tests.passed = m.passed; tests.failed = m.failed; if (m.k === "check") tests.plain.push([m.ok, m.text]); }
+      else if (m.k === "scene") { const q = from_test(m); tests.scenes.push(q); if (tests.primed) tests.queue.push(q); }
+      else if (m.k === "end") { tests.running = false; tests.end = m; tests.before = m.passed + m.failed; localStorage.total = tests.before; }
+    }
+    if (r.next < tests.next && !start) tests.next = 0; else tests.next = r.next;
+    if (tests.running && r.quiet > 90) { tests.running = false; tests.cut = true; if (tab === "tests") side(); } // its window was closed
+    const was = tests.primed; tests.primed = true;
+    if (r.lines.length) { if (tab === "tests") { if (!s || !s.test || !was) show_first(); side(); } if (tab === "close") closeness(); }
+    if (tab === "tests" && $("follow").checked && tests.queue.length && (!s || !playing)) follow();
+  } catch {}
+  setTimeout(poll_tests, 300);
+}
+function follow() { const q = tests.queue.shift(); open(q); pace = Math.max(1, end() / 2.5); }
+function show_first() { const q = tests.scenes.find(q => q.title.includes(want.get("find") || "two guards 3 m")) || tests.scenes[0]; if (q) open(q); }
+function side() {
+  const st = $("state"), list = $("list"), add = (tag, text, c) => { const e = document.createElement(tag); e.textContent = text; if (c) e.className = c; list.append(e); return e; }, top = list.scrollTop;
+  list.textContent = ""; st.textContent = ""; $("testbox").hidden = tab !== "tests";
+  const row = (q, name) => { const b = add("button", name, q.bad ? "bad" : ""); b.setAttribute("aria-current", q === s); b.onclick = () => { tests.queue = []; open(q); }; };
+  if (tab === "map") {
+    const m = now.map, off = map_state(), on = m?.people && !off; st.textContent = off || `Better Crims ${m.version}, live.`; $("doing").textContent = on ? (m.doing ? m.partner + ": " + m.doing : "No order running") : "";
+    $("key").textContent = "White: you. Pink: your partner. Blue: guards, glowing pink when your partner picked them, a white ring around the one now. Yellow: other people. Light lines: walls, counters and posts, from the game's own files. Darker floor: higher or lower. Green-grey and brown: doors and loose things. Vehicles aren't shown. " + ([...files.values()].some(f => f.wrong) ? "Part of the floor can't be read (" + [...files.values()].find(f => f.wrong).wrong + "), there you see what the mod measures. " : "") + (now.zoom < 14 ? "One square is five metres." : "One square is one metre.");
+    if (on) { const g = m.people.filter(p => p[1]); add("h2", `Guards near you (${g.length})`); for (const p of g) add("p", `Guard ${p[0]}, ${Math.round(Math.hypot(p[2] - m.me[0], p[3] - m.me[1]))} m: ` + ([p[5] & 1 && m.partner + "'s", p[5] & 2 && "the one now", p[5] & 16 && "gun out", p[5] & 8 && "gave up", p[5] & 4 && "down"].filter(Boolean).join(", ") || "standing")); add("h2", `Other people near you: ${m.people.length - g.length}`); }
+  } else if (tab === "game") {
+    const old = game.version && game.version.split(".").reduce((a, v) => a * 1000 + +v, 0) < 1012067;
+    st.textContent = !game.id ? "No log of the game found." : `Better Crims ${game.version}, last line at ${game.said}. ` + (old ? "This version doesn't write down where people are. 1.12.67 does." : live() ? "An order is running." : "Waiting for your next guard order.");
+    add("h2", `Guard orders since the game started (${game.orders.length})`); for (const o of [...game.orders].reverse()) row(o, o.title + (o.frames.length ? "" : ", no positions"));
+  } else if (tab === "tests") {
+    const all = tests.passed + tests.failed; $("much").max = Math.max(tests.before, all, 1); $("much").value = all; $("run").disabled = tests.running; $("run").textContent = tests.running ? "Running" : "Run the tests now";
+    st.textContent = tests.running ? `${tests.note}: ${all}${tests.before > all ? " of about " + tests.before : ""} done, ${tests.failed} failed` : tests.end ? `Better Crims ${tests.version}, ${new Date(tests.end.at * 1000).toLocaleTimeString()}: ${tests.passed} passed, ${tests.failed} failed.${tests.end.exit ? " The run stopped early: " + tests.end.last : ""}` : tests.cut ? "The last run was cut off. Run the tests again." : "No run yet.";
+    if (tests.failed || tests.end?.exit) st.innerHTML = `<span class="bad"></span>`, st.firstChild.textContent = `${tests.passed} passed, ${tests.failed} failed.${tests.end?.exit ? " The run stopped early: " + tests.end.last : ""}`;
+    const f = $("find").value.toLowerCase(), hit = q => q.checks.some(c => c[2].toLowerCase().includes(f));
+    for (const [name, some] of [["Guards", tests.scenes.filter(q => q.guards && hit(q))], ["Doors, alarm and recorder", tests.scenes.filter(q => !q.guards && hit(q))]]) if (some.length) { add("h2", `${name} (${some.length})`); some.forEach(q => row(q, q.title)); }
+    const plain = tests.plain.filter(c => c[1].toLowerCase().includes(f)); if (plain.length) { add("h2", `No picture: menus, bags, masks, outfits, tills (${plain.length})`); plain.slice(-400).reverse().forEach(c => add("p", c[1], c[0] ? "" : "bad")); }
+  } else { st.textContent = "The pretend game next to the real one, in numbers."; }
+  list.scrollTop = top;
+}
+function pick(t) { if (tab === t) return; tab = t; document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === t)); $("view").style.display = t === "close" || t === "map" ? "none" : "contents"; $("whole").hidden = t !== "map"; $("close").hidden = t !== "close"; s = null; shown = ""; $("righthead").textContent = t === "game" ? "What happened" : "What is checked";
+  if (t === "tests") show_first(); if (t === "game" && game.orders.length) open([...game.orders].reverse().find(o => o.frames.length) || game.orders[game.orders.length - 1]); if (t === "close") closeness(); side(); }
+function open(q) { s = q; at = 0; pace = 1; shown = ""; playing = true; view = null; $("play").textContent = "Pause"; if (q.game && !q.over) at = end(); side(); }
+async function closeness() {
+  const real = await (await fetch("/measured")).json(), box = $("close"), el = (tag, text, c) => { const e = document.createElement(tag); if (text) e.textContent = text; if (c) e.className = c; return e; }; box.textContent = "";
+  const mid = a => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; }, unit = (v, u) => u === "°" ? Math.round(v) + "°" : v.toFixed(1) + " s", span = (a, u) => a && a.length ? `${unit(mid(a), u)} (${unit(Math.min(...a), u)} to ${unit(Math.max(...a), u)}, ${a.length} times)` : "never happens";
+  box.append(el("h2", "It isn't 1:1, and this is how far off it is"), el("p", "The mod in the tests is the real one. The store around it is made up. These numbers come from the same lines in the mod's log, on the left from your own orders since 1.12.57, on the right from the last run of the tests. First the usual value, then the lowest and highest."));
+  const table = el("table"), head = el("tr"); ["", "Real game", "Pretend game", ""].forEach(t => head.append(el("th", t))); table.append(head);
+  for (const [k, name, u] of [["gun", "Gun in hand after the order", "s"], ["fire", "From the sign to the order to fire", "s"], ["shot", "From that order to the shot", "s"], ["turn", "Turned away from the guard when told again to aim", "°"], ["off", "Turned away from the guard at the shot", "°"]]) {
+    const a = real[k] || [], b = tests.end?.got?.[k] || [], sorted = [...a].sort((x, y) => x - y), low = sorted[Math.floor(a.length * .25)], high = sorted[Math.ceil(a.length * .75) - 1], m = b.length ? mid(b) : null, same = m !== null && a.length && m >= low && m <= high;
+    const r = el("tr"); r.append(el("td", name), el("td", span(a, u)), el("td", b.length || tests.end ? span(b, u) : "run the tests first"), el("td", !a.length || !tests.end ? "" : same ? "Close" : "Differs", same ? "ok" : "bad")); table.append(r);
+  }
+  box.append(table, el("h2", "What the pretend game doesn't have"));
+  const ul = el("ul"); ["More than three people, and people who walk around by themselves. The bank is full of them.", "The real counters, desks and walls of the store. From 1.12.67 the mod writes down what is around your partner, so a real order can be laid next to a test.", "What the game does by itself: a guard who draws, Jason shooting on his own, an animation that is refused."].forEach(t => ul.append(el("li", t))); box.append(ul);
+}
+function frame() { let a = 0, b = s.frames.length - 1; while (a < b) { const m = (a + b + 1) >> 1; s.frames[m].t <= at ? a = m : b = m - 1; } return a; }
+function fit() { const xs = [], ys = []; for (const f of s.frames) { xs.push(f.p[0]); ys.push(f.p[1]); for (const w of f.who) xs.push(w.x), ys.push(w.y); if (s.game) xs.push(f.me[0]), ys.push(f.me[1]); } if (s.store?.props) xs.push(8, s.frames[0].me[0]);
+  const pad = 2; return { x0: Math.min(...xs) - pad, x1: Math.max(...xs) + pad, y0: Math.min(...ys, s.game ? 1e9 : -2) - pad, y1: Math.max(...ys, s.game ? -1e9 : 2) + pad }; }
+function draw() {
+  const r = devicePixelRatio || 1, w = map.clientWidth, h = map.clientHeight; if (!w) return; if (map.width !== Math.round(w * r) || map.height !== Math.round(h * r)) map.width = Math.round(w * r), map.height = Math.round(h * r);
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  const say = (t, x, y, c = "#ab9dab", a = "center") => { g.fillStyle = c; g.font = "600 13px 'Segoe UI',system-ui,sans-serif"; g.textAlign = a; g.fillText(t, x, y); };
+  if (!s || !s.frames.length) { const text = tab === "game" ? (s ? "No positions in this order. It was played with a version before 1.12.67." : "Give a guard order in the game and it shows up here by itself.") : "Nothing to show yet."; $("title").textContent = s?.title || ""; say(text, w / 2, h / 2, "#f3ecf2"); $("time").textContent = ""; words(); return; }
+  if (!view || live()) view = fit(); $("title").textContent = s.title;
+  const k = Math.min(w / (view.x1 - view.x0), h / (view.y1 - view.y0), 90), mx = (view.x0 + view.x1) / 2, my = (view.y0 + view.y1) / 2, X = x => w / 2 + (x - mx) * k, Y = y => h / 2 - (y - my) * k;
+  const f = s.frames[frame()], n = s.frames[frame() + 1] || f, part = n.t > f.t ? Math.min(1, (at - f.t) / (n.t - f.t)) : 0, mix = (a, b) => Math.abs(b - a) > 1.5 ? a : a + (b - a) * part;
+  const line = (x, y, x2, y2, c, t, dash) => { g.strokeStyle = c; g.lineWidth = t; g.setLineDash(dash || []); g.beginPath(); g.moveTo(X(x), Y(y)); g.lineTo(X(x2), Y(y2)); g.stroke(); g.setLineDash([]); };
+  const L = mx - w / 2 / k, R0 = mx + w / 2 / k, B = my - h / 2 / k, T = my + h / 2 / k; for (let m = Math.ceil(L); m <= R0; m++) line(m, B, m, T, "#261f29", 1); for (let m = Math.ceil(B); m <= T; m++) line(L, m, R0, m, "#261f29", 1);
+  for (const q of s.walls) { let old = null, first = null; const pts = q.far.map((d, i) => d === null ? null : [q.x + Math.cos(i * Math.PI / 16) * d, q.y + Math.sin(i * Math.PI / 16) * d]); for (const p of [...pts, pts[0]]) { if (p) { g.fillStyle = q.low ? "#6b5a3a" : "#8d7b92"; g.fillRect(X(p[0]) - 2, Y(p[1]) - 2, 4, 4); if (old && Math.hypot(p[0] - old[0], p[1] - old[1]) < 1.6) line(old[0], old[1], p[0], p[1], q.low ? "#6b5a3a" : "#8d7b92", q.low ? 2 : 4); } old = p; } }
+  if (s.store) { const wall = "#7d6c81"; line(5, T, 5, .7, wall, 6); line(5, -1.1, 5, B, wall, 6); line(5, .7, f.locked ? 5 : 5.9, f.locked ? -1.1 : .7, f.locked ? "#ffb14a" : "#6fd39a", 4); if (X(5) > 50 && X(5) < w - 50) say(f.locked ? "locked door" : "open door", X(5) + 12, Y(-1.1) + 20, undefined, "left"); if (s.store.narrow) line(5.2, 1, R0, 1, wall, 6), line(5.2, -.8, R0, -.8, wall, 6);
+    for (const [v, y, t, off] of [[f.alarm, 0, "alarm", 1], [f.tape, 2, "recorder", 2]]) if (s.store.props && v !== null) { g.fillStyle = v === off ? "#6fd39a" : "#ffb14a"; g.fillRect(X(8) - 8, Y(y) - 8, 16, 16); say(t + (v === off ? " off" : " on"), X(8), Y(y) - 15); } }
+  const px = mix(f.p[0], n.p[0]), py = mix(f.p[1], n.p[1]), R = Math.max(8, Math.min(18, .3 * k)), where = a => { const b = n.who.find(q => q.n === a.n) || a; return [mix(a.x, b.x), mix(a.y, b.y)]; }, target = f.who.find(q => q.target);
+  if (target) { const [x, y] = where(target); if (f.gun && !target.down) line(px, py, x, y, "#ff4f9d", 1.5, [6, 6]); } 
+  const fired = s.game ? s.log.findLast(l => l[1].startsWith("shots: your partner fired") && l[0] <= at)?.[0] : n.fired; if (fired != null && at >= fired && at - fired < .3) { const v = target || f.who.find(q => q.down); if (v) line(px, py, ...where(v), "#ffffff", 4); }
+  const who = (x, y, c, t, o = {}) => { const a = X(x), b = Y(y); if (o.glow) { g.fillStyle = `rgba(255,79,157,${.28 + .16 * Math.sin(performance.now() / 250)})`; g.beginPath(); g.arc(a, b, R * 1.9, 0, 7); g.fill(); } g.beginPath(); g.arc(a, b, R, 0, 7); g.lineWidth = 3; g.strokeStyle = g.fillStyle = c; o.down ? g.stroke() : g.fill(); if (t) say(t, a, o.below ? b + R + 17 : b - R - 8, "#f3ecf2"); };
+  const many = f.who.filter(q => q.kind === "customer").length > 3;
+  who(mix(f.me[0], n.me[0]), mix(f.me[1], n.me[1]), "#f3ecf2", "You", { below: 1 });
+  for (const q of f.who) { const [x, y] = where(q), name = q.kind === "guard" ? "Guard" + (q.n > 1 || s.game ? " " + q.n : "") : q.kind === "staff" ? "Staff" : many ? "" : "Customer"; who(x, y, q.kind === "guard" ? "#6ea8ff" : "#e3c46b", name && name + (q.down ? ", down" : ""), { glow: q.chosen && !q.down, down: q.down, below: q.kind !== "guard" || (s.store && q.n > 1) }); }
+  if (f.p[2] !== null) { const a = f.p[2] * Math.PI / 180; line(px, py, px - Math.sin(a) * 28 / k, py + Math.cos(a) * 28 / k, "#ff4f9d", 4); }
+  who(px, py, "#ff4f9d", f.gun ? "Partner, gun out" : "Partner");
+  g.font = "12px 'Segoe UI',system-ui,sans-serif"; g.textAlign = "left"; g.fillStyle = "#ab9dab"; g.fillText("One square is one metre. " + (s.game ? "Pale lines: walls and tall things around your partner. Brown: low things." : "Made-up store. ") + (s.note || ""), 12, h - 12);
+  $("seek").max = end(); $("seek").value = at; $("time").textContent = live() ? "Live" : at.toFixed(1) + " / " + end().toFixed(1) + " s"; words();
+}
+function words() {
+  const said = s ? s.log.filter(l => l[0] <= at + .01 || live() || !s.frames.length) : [], done = s ? s.checks.filter(c => c[0] <= at + .01 || live() || !s.frames.length) : [], key = said.length + "/" + done.length + "/" + (s ? s.title : ""); if (key === shown) return; shown = key;
+  const put = (id, rows) => { $(id).replaceChildren(...rows.map(([t, c]) => { const li = document.createElement("li"); li.textContent = t; if (c) li.className = c; return li; })); $(id).scrollTop = 1e6; };
+  put("log", said.slice(-80).map(l => [l[0].toFixed(1) + " s  " + l[1]])); put("checks", !s ? [] : s.game ? done.map(c => [c[0].toFixed(1) + " s  " + c[2], c[1] ? "ok" : "bad"]) : s.checks.map(c => c[0] > at + .01 ? [c[2]] : [(c[1] ? "Passed: " : "Failed: ") + c[2], c[1] ? "ok" : "bad"]));
+}
+function loop(t) { if (s && live()) at = end(); else if (s && playing) { at = Math.min(end(), at + Math.min(100, t - last) / 1000 * $("speed").value * pace); if (at >= end()) { playing = false; $("play").textContent = "Again"; } } last = t; if (tab === "map") draw_map(); else if (tab !== "close") draw(); requestAnimationFrame(loop); }
+$("play").onclick = () => { if (at >= end()) at = 0; pace = 1; playing = !playing; $("play").textContent = playing ? "Pause" : "Play"; };
+$("seek").oninput = e => { at = +e.target.value; tests.queue = []; playing = false; $("play").textContent = "Play"; };
+$("find").oninput = side; $("run").onclick = async () => { $("run").disabled = true; tests.primed = true; await fetch("/run", { method: "POST" }); };
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => pick(b.dataset.tab));
+const want = new URLSearchParams(location.hash.slice(1)); // #tab=tests&find=words
+pick(want.get("tab") || "map"); poll_map(); setTimeout(send_places, 5000); poll_game(); poll_tests(); requestAnimationFrame(loop);
+</script></body></html>

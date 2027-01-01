@@ -1,6 +1,7 @@
 #include "input_pad.hpp"
 
 #include <vise/game_input_pad.hpp>
+#include <vise/sony_pad.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -124,8 +125,11 @@ constexpr int stick_max = 32767;
 // Name used by vise-mnk's virtual SDL3 controller bridge.
 constexpr std::string_view kViseVirtualPadName = "VISE Virtual Controller";
 
-// Asking empty slots is throttled to avoid unnecessary per-frame scanning overhead.
-constexpr auto rescan_interval = std::chrono::milliseconds(500);
+// Asking empty slots is throttled so a keyboard/mouse session never walks the HID stack
+// on every script tick. One cooled-down slot is probed per tick.
+constexpr auto rescan_interval = std::chrono::milliseconds(2000);
+// Disconnected ticks with no script calling pad_* before disarming pad polling.
+constexpr std::uint32_t pad_idle_release_ticks = 2u;
 
 bool to_upper_name(std::string_view name, std::array<char, max_pad_name_bytes>& buffer,
                    std::string_view& upper) noexcept
@@ -289,6 +293,8 @@ struct Sdl3Runtime {
 
 struct PadBackend {
     bool requested = false;
+    bool requested_since_poll = false;
+    std::uint32_t idle_disconnected_ticks = 0u;
     PadState state{};
     bool last_used_sdl3 = false;
     Sdl3Runtime sdl3{};
@@ -297,6 +303,7 @@ struct PadBackend {
     GetStateFn get_state = nullptr;
     DWORD active_slot = 4u;
     std::chrono::steady_clock::time_point next_scan{};
+    std::array<std::chrono::steady_clock::time_point, 4> slot_retry{};
 #endif
 };
 
@@ -412,6 +419,7 @@ bool resolve_sdl3_exports(Sdl3Runtime& rt) noexcept
         resolve_win_proc(mod, "SDL_GetGamepadAxis", resolved.get_gamepad_axis) &&
         resolve_win_proc(mod, "SDL_free", resolved.sdl_free);
     (void)resolve_win_proc(mod, "SDL_GamepadConnected", resolved.gamepad_connected);
+    (void)resolve_win_proc(mod, "SDL_UpdateGamepads", resolved.update_gamepads);
     if (!ok)
         return false;
 
@@ -619,9 +627,9 @@ bool poll_sdl3(PadState& out_state, bool& out_is_virtual) noexcept
     if (!ensure_sdl3_gamepad_subsystem(rt))
         return false;
 
-    // Only pump SDL_UpdateGamepads when we initialized SDL_INIT_GAMEPAD ourselves.
-    // Host runners like LarpCity and Vodka pump SDL3 in-process and must not be disturbed.
-    if (rt.owned_sdl_init && rt.api.update_gamepads != nullptr) {
+    // Initialization ownership does not imply that the host pumps gamepad events.
+    // SDL_UpdateGamepads is thread-safe and leaves the host's event queue intact.
+    if (rt.api.update_gamepads != nullptr) {
         rt.api.update_gamepads();
     }
 
@@ -810,24 +818,26 @@ bool poll_xinput(PadState& out_state, DWORD& out_slot) noexcept
     }
     g_pad.active_slot = xinput_slot_count;
 
-    const auto now = std::chrono::steady_clock::now();
-    if (now < g_pad.next_scan)
-        return false;
-    g_pad.next_scan = now + rescan_interval;
-
     if (!g_pad.get_state)
         g_pad.get_state = find_loaded_xinput();
     if (!g_pad.get_state)
         return false;
+
+    const auto now = std::chrono::steady_clock::now();
     for (DWORD slot = 0u; slot < xinput_slot_count; ++slot) {
+        if (now < g_pad.slot_retry[slot])
+            continue;
         raw = XInputStateRaw{};
         if (g_pad.get_state(slot, &raw) == ERROR_SUCCESS) {
+            g_pad.slot_retry[slot] = {};
             g_pad.active_slot = slot;
             out_state = read_slot(raw);
             out_slot = slot;
             return true;
         }
+        g_pad.slot_retry[slot] = now + rescan_interval;
     }
+    g_pad.next_scan = now + rescan_interval;
     return false;
 }
 #endif
@@ -838,6 +848,7 @@ bool poll_game_input(PadState& out_state) noexcept
     if (base == 0u)
         return false;
     vise::core::GameInputPadState raw{};
+    // Non-blocking snapshot read; GameInputRuntime's lazy worker owns polling & 500 ms backoff.
     // Adopts vise_core's game_input_fallback. auto skips native_input.dll.
     if (!vise::core::read_game_input_pad(base, raw) || !raw.connected)
         return false;
@@ -942,6 +953,8 @@ std::string_view pad_backend_name(PadBackendKind backend) noexcept
         return "evdev";
     case PadBackendKind::GameInput:
         return "gameinput";
+    case PadBackendKind::Hid:
+        return "hid";
     case PadBackendKind::None:
         return "none";
     }
@@ -1052,6 +1065,24 @@ PadState make_pad_state(std::uint16_t buttons, std::uint8_t left_trigger,
     return state;
 }
 
+PadState make_sony_pad_state(const vise::core::SonyPadState& raw) noexcept
+{
+    if (!raw.connected)
+        return PadState{};
+    PadState state = make_pad_state(static_cast<std::uint16_t>(raw.buttons), raw.left_trigger,
+                                    raw.right_trigger, raw.left_x, raw.left_y, raw.right_x,
+                                    raw.right_y);
+    if ((raw.buttons & vise::core::sony_pad_guide) != 0u)
+        state.buttons |= pad_guide;
+    if ((raw.buttons & vise::core::sony_pad_touchpad) != 0u)
+        state.buttons |= pad_touchpad;
+    state.type = raw.model == vise::core::SonyPadModel::dualsense ? PadType::DualSense
+                                                                  : PadType::DualShock;
+    state.backend = PadBackendKind::Hid;
+    assign_pad_name(state, default_name_for_type(state.type));
+    return state;
+}
+
 PadState make_sdl3_pad_state(std::uint32_t buttons, std::int16_t left_trigger,
                              std::int16_t right_trigger, std::int16_t lx, std::int16_t ly,
                              std::int16_t rx, std::int16_t ry, PadType type,
@@ -1099,10 +1130,17 @@ void set_pad_game_image_base(std::uint64_t image_base) noexcept
 
 void request_pad_polling() noexcept
 {
+    g_pad.requested_since_poll = true;
+    g_pad.idle_disconnected_ticks = 0u;
     if (g_pad.requested)
         return;
     g_pad.requested = true;
     poll_pad_backend();
+}
+
+bool pad_polling_requested() noexcept
+{
+    return g_pad.requested;
 }
 
 void poll_pad_backend() noexcept
@@ -1112,6 +1150,19 @@ void poll_pad_backend() noexcept
     if (g_test_pad_on) {
         g_pad.state = g_test_pad;
         return;
+    }
+
+    const bool asked_recently = g_pad.requested_since_poll;
+    g_pad.requested_since_poll = false;
+    if (asked_recently) {
+        g_pad.idle_disconnected_ticks = 0u;
+    } else if (!g_pad.state.connected) {
+        ++g_pad.idle_disconnected_ticks;
+        if (g_pad.idle_disconnected_ticks >= pad_idle_release_ticks) {
+            g_pad.requested = false;
+            g_pad.idle_disconnected_ticks = 0u;
+            return;
+        }
     }
 
     PadState sdl_state{};
@@ -1126,8 +1177,9 @@ void poll_pad_backend() noexcept
 
 #ifdef _WIN32
     if (!sdl_connected && g_pad.last_used_sdl3) {
-        // SDL3 pad just disconnected: allow immediate XInput fallback without rescan delay.
+        // SDL3 pad just disconnected: allow one immediate XInput pass, still one slot at a time.
         g_pad.next_scan = {};
+        g_pad.slot_retry = {};
     }
     PadState xinput_state{};
     DWORD xinput_slot = xinput_slot_count;
@@ -1151,9 +1203,18 @@ void poll_pad_backend() noexcept
         return;
     }
 
+    // Both readers return an atomic snapshot. SetupDi and GameInputCreate run on their
+    // own threads; this thread never enumerates devices.
     PadState game_input_state{};
     if (poll_game_input(game_input_state)) {
         g_pad.state = game_input_state;
+        g_pad.last_used_sdl3 = false;
+        return;
+    }
+
+    vise::core::SonyPadState sony_state{};
+    if (vise::core::read_sony_pad(sony_state)) {
+        g_pad.state = make_sony_pad_state(sony_state);
         g_pad.last_used_sdl3 = false;
         return;
     }
@@ -1236,6 +1297,8 @@ bool set_test_pad(std::string_view name, float value) noexcept
 void shutdown_pad_backend() noexcept
 {
     release_sdl3_runtime(g_pad.sdl3);
+    vise::core::release_game_input_runtime();
+    vise::core::release_sony_pad();
     g_pad = PadBackend{};
 }
 

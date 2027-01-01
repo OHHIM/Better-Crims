@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <string_view>
 
+namespace vise::core {
+struct SonyPadState;
+}
+
 namespace vise::luau {
 
 // Button bits. The low 16 are the documented XInput `wButtons` layout; the bits above them
@@ -55,6 +59,7 @@ enum class PadBackendKind : std::uint8_t {
     XInput,
     Evdev,
     GameInput,
+    Hid,
 };
 
 namespace sdl3 {
@@ -188,13 +193,19 @@ PadState make_sdl3_pad_state(std::uint32_t buttons, std::int16_t left_trigger,
                              PadType type = PadType::Generic,
                              std::string_view name = {}) noexcept;
 
+// Turns a PlayStation controller read from its HID reports into a PadState, by the same dead
+// zones and trigger threshold as make_pad_state().
+PadState make_sony_pad_state(const vise::core::SonyPadState& raw) noexcept;
+
 // Injects a mock SDL3 API table for offline testing (pass nullptr to restore dynamic runtime
 // probing). Resets cached backend state and closes any open handles cleanly.
 void set_sdl3_test_api(const Sdl3GamepadApi* api) noexcept;
 
 // Turns pad polling on (the first call also polls at once). Until a script asks about the
-// pad, poll_pad_backend() does nothing.
+// pad, poll_pad_backend() does nothing. If no script asks while disconnected, polling
+// disarms automatically after a brief grace window until requested again.
 void request_pad_polling() noexcept;
+[[nodiscard]] bool pad_polling_requested() noexcept;
 
 // Reads the active gamepad once per tick from dynamically loaded SDL3 (preferring PlayStation /
 // Nintendo controllers or whenever XInput slot 0 is empty), an already-loaded XInput module,

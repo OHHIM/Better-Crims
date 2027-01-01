@@ -496,3 +496,41 @@ Game 1.0.2.1, VISE 0.9.9. Findings by version, oldest first: later entries corre
 - TASK_COMBAT_PED: the game picks the target.
 - The angle of the gameplay camera is in radians.
 - Seen in the game: config flag 844 does not take the blue of focus mode off a person. The lock-on reads it too (read from code).
+
+## 1.12.61 to 1.12.80: guards, continued
+- Pink in focus mode, seen in the game: the guard goes on the list of who focus mode leaves alone, and gets the colour on channel 5. 844 alone does nothing visible.
+- TASK_TURN_PED_TO_FACE_COORD works for the partner, also with the gun in hand: 82 to 18 degrees in 1.1 s. TASK_ACHIEVE_HEADING does not. CLEAR_PED_TASKS stops a turn that is going on.
+- TASK_SHOOT_WITH_WEAPON on someone who is not in front of them often gives no shot. Turn first.
+
+## 1.12.81 to 1.12.87: the partner empties the tills
+- _STUFF_ROBBERY_ITEM_FOR_PED mode 2 empties a till for the partner, straight into the bag. Seen in the game.
+- A till has a state at +0x228: 0 closed, 1 open, 2 empty. _TRIGGER_ROBBERY_ITEM_EVENT(site, 2, till, nobody, 1406223089) opens the drawer.
+- TASK_FLEE_PED takes people out of the store. TASK_COWER keeps them in it.
+- IS_PED_INCAPACITATED goes back to no after a while for someone who still lies there. Task 0x65 in the list at +0x350 stays.
+
+## 1.12.89 to 1.12.94: a sticky bomb on a door
+- There is no task for planting. The clips are in dictionary 0x3A3F365D: fwd_mid_enter 0x686179DD, fwd_mid_base 0x2B8B613A.
+- MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY makes no bomb. Seen in the game.
+- What works: the model on the door as a plain thing, and FIRE::ADD_OWNED_EXPLOSION kind 1 in front of the door. The 4th value is the strength: 0.2 opens the door.
+
+## 1.12.95 to 1.12.102: the glow, and the wave in it
+- _SET_HIGHLIGHT_FOR_ENTITY takes any entity. The handle of a door is dead on the next frame: look the door up again every frame, or the glow stays on.
+- The wave in the glow follows the game's time, which the partner menu slows to 0.10. The mod writes the times for the shaders once more after 0xFFD1B0.
+
+## 1.12.103 to 1.12.112: locks and ways
+- PLAYER::DISABLE_PLAYER_FIRING reads neither of its arguments. It switches off "attack" and "attack from a vehicle" for one frame. The prompt at a lock does not need them.
+- Asking for a way with TASK_FOLLOW_NAV_MESH_TO_COORD makes them walk, also when there is none. NAVMESH_REQUEST_PATH asks while they stand still.
+- A door can be locked and stand ajar.
+
+## 1.12.116 to 1.12.119: people in the way
+- Ped config flag 67, PCF_DisablePedAvoidance: with it the partner walks through people instead of waiting for them. Seen in the game.
+- GET_INTERIOR_FROM_COLLISION tells the floor in front of a shop window from the one behind it.
+- WAS_PED_KNOCKED_OUT is a state of now, not of the past.
+
+## 1.12.120 to 1.12.122: first person
+- WriteProcessMemory on the game's own memory took about 0.6 ms in a block of 256 MB. A plain write after VirtualQuery takes 0.7 microseconds.
+- The rows of a menu page share one thing they hang on, made with the first row: a place if the record of that row's button has one, else the player's head. The game drops the record of a button together with its own row, so write the place again right before the rows are made.
+
+## 1.12.125 (released as 1.13.0)
+- Seen in game: a finished key clone unlocked the car, and the mod still said Unlock cancelled. It looks every frame if you get into the car, but at the prompt only four times a second. Now it cancels only while the car is locked. The fix hasn't been seen in the game yet.
+- Seen in game: for 8 seconds after a till gets emptier, every new thing near it that has a size counts as money. In a jewellery store that can be a piece of jewellery (961EDE90), and the partner gets stuck there. Now only the known bundles, marked bills and things with cash count. Not seen in the game yet.

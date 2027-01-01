@@ -85,6 +85,8 @@ static void sync_tills()
     if (left < t.left && !ours)
         t.fell = S.clock, say(fmt("tills: till %d: %d left, was %d, somebody empties it", till, left, t.left));
     t.left = left;
+    if (S.robbing && S.clock - S.robbing->hands < HANDS) // what lies there is what your partner is putting in their bag
+        return;
     for (const Handle& h : around) { // the bundles are known by their model: whenever one lies there it counts, also long after
         const u32 model = static_cast<u32>(call("ENTITY::GET_ENTITY_MODEL", "h->u32", {h}).i());
         const auto bundle = std::find_if(std::begin(BUNDLES), std::end(BUNDLES), [&](const auto& one) { return one.first == model; });
@@ -116,7 +118,7 @@ static void sync_tills()
         const auto bundle = std::find_if(std::begin(BUNDLES), std::end(BUNDLES), [&](const auto& one) { return one.first == model; });
         const bool marked = std::find(std::begin(MARKED_BILLS), std::end(MARKED_BILLS), item) != std::end(MARKED_BILLS);
         const int size = item != 0 ? size_of(item) : 0;
-        const bool money = bundle != std::end(BUNDLES) || marked || cash > 0 || size > 0;
+        const bool money = bundle != std::end(BUNDLES) || marked || cash > 0; // not anything with a size: jewellery next to a till has one too (seen in game)
         static std::set<u32> told; // each kind once
         if (told.insert(model).second && (money || told.size() < 60))
             say(fmt("tills: new at till %d, model %08X, item %08X of size %d, money %d, attached %s: %s", till, model, item, size, cash, tf(held), money ? "money" : "not money"));
@@ -468,6 +470,177 @@ static void tell_tellers(Handle my_ped, Handle partner)
         say(fmt("tills: the one at till %d is told to empty it, %d in it, time %d%s", till.second, left, told.orders, is_guard(*who) ? ", a guard who gave up" : ""));
     }
 }
+static double to_a_till(u32 site, const Spot3& at)
+{
+    double least = 1000;
+    const int many = std::min(call("SCRIPT::_GET_ENTITY_FIXTURE_TYPE_COUNT", "u32,i32->i32", {site, TILL}).i(), 16);
+    for (int i = 0; i < many; i++)
+        least = std::min(least, flat(at, till_place(site, i)));
+    return least;
+}
+// Where somebody who is sent off a till can cower: on the same floor in the same store, in sight of where they are, away from every till,
+// from the two of you and from the others. Best with walls around it.
+static std::optional<Spot3> place_to_cower(Handle who, Handle my_ped, Handle partner)
+{
+    const Robbing& r = *S.robbing;
+    const Spot3 from = place_of(who), you = place_of(my_ped), them = place_of(partner);
+    const float floor_z = from[2] - 1;
+    const int inside = call("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", {point(from)}).i();
+    std::optional<Spot3> best;
+    double most = 0;
+    for (int i = 0; i < 48; i++) {
+        constexpr double OUT[] = {3, 4.5, 6.5, 9};
+        const double out = OUT[i % 4], turn = (i / 4) * 0.5235987756;
+        const float x = static_cast<float>(from[0] + std::cos(turn) * out), y = static_cast<float>(from[1] + std::sin(turn) * out);
+        const Spot3 there = {x, y, floor_z, 0};
+        const double till = to_a_till(r.site, there);
+        if (till < 2.5 || flat(there, you) < 1.5 || flat(there, them) < 1.5)
+            continue;
+        if (std::any_of(r.sent_off.begin(), r.sent_off.end(), [&](const auto& one) { return std::any_of(one.second.places.begin(), one.second.places.end(), [&](const Spot3& p) { return flat(p, there) < 1.2; }); }))
+            continue;
+        const auto floor = floor_under(who, x, y, floor_z + 0.5F, 1);
+        if (!floor || std::fabs(*floor - floor_z) > 0.35F)
+            continue;
+        if (call("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", {point({x, y, *floor + 1, 0})}).i() != inside)
+            continue;
+        if (ray(who, {from[0], from[1], from[2] + 0.4F, 0}, {x, y, *floor + 1.4F, 0})) // over a counter is fine, through a wall is not
+            continue;
+        int walls = 0;
+        for (const auto& [a, b] : {std::pair{1.1F, 0.0F}, {0.0F, 1.1F}, {-1.1F, 0.0F}, {0.0F, -1.1F}})
+            walls += ray(who, {x, y, *floor + 0.6F, 0}, {x + a, y + b, *floor + 0.6F, 0}) ? 1 : 0;
+        const double good = std::min(walls, 2) * 5 + std::min(till, 6.0) - out * 0.3;
+        if (!best || good > most)
+            best = Spot3{x, y, *floor, 0}, most = good;
+    }
+    return best;
+}
+// Whoever got to their place cowers there until the order is over. Also whoever doesn't get there, if they are out of the way.
+static void mind_the_sent(Handle partner)
+{
+    constexpr u32 COWER = 0x836941FB; // the way the game's scripts use most for it
+    Robbing& r = *S.robbing;
+    for (auto& [key, sent] : r.sent_off) {
+        if (sent.places.empty() || !alive(sent.who) || is_down(sent.who))
+            continue;
+        const Spot3 at = place_of(sent.who);
+        const double way = flat(at, sent.places.back());
+        if (sent.cowers) {
+            if (way > 4 && !sent.strays)
+                sent.strays = true, say(fmt("tills: somebody who cowered is %.1f m from their place now", way));
+            continue;
+        }
+        const bool there = way < 1;
+        if (!there && (S.clock - sent.from < 8 || to_a_till(r.site, at) < 2))
+            continue;
+        call("TASK::TASK_COWER", "h,i32,h,u32->", {sent.who, -1, partner, COWER});
+        sent.cowers = true;
+        if (!there)
+            sent.places.back() = at;
+        say(fmt("tills: somebody sent off a till cowers now, %s, %.1f m from the nearest till, after %.1f seconds", there ? "at their place" : fmt("%.1f m short of their place", way).c_str(), to_a_till(r.site, at), S.clock - sent.from));
+    }
+}
+// The other way, with a switch: whoever is at a till is sent off it, to cower somewhere in the store, and your partner empties it. No
+// guard on their feet, that is another order. Only when there is no place for it they are sent away, with the scripts' usual call.
+static void send_off(Handle my_ped, Handle partner)
+{
+    constexpr int TIMES = 4; // 3 seconds each
+    Robbing& r = *S.robbing;
+    if (S.clock < r.next_tellers)
+        return;
+    r.next_tellers = S.clock + 0.1;
+    mind_the_sent(partner);
+    std::vector<Thing> tills = things_left(r.site);
+    std::erase_if(tills, [&](const Thing& one) { return one.first != TILL || r.skipped.count(one); });
+    if (tills.empty())
+        return;
+    const Thing till = tills[static_cast<size_t>(r.till_turn++) % tills.size()]; // one a turn: looking for people is slow
+    const auto who = at_the_till(my_ped, partner, r.site, till);
+    if (!who || is_police(*who) || (is_guard(*who) && !gave_up(*who)))
+        return;
+    r.crowded[till.second] = S.clock;
+    auto& sent = r.sent_off.try_emplace(who->lo ^ who->hi, Robbing::Sent{*who}).first->second;
+    if (S.clock < sent.next)
+        return;
+    // On their way to their place they can come past the other tills. Told anew at each of them they never got there, and the last of those
+    // tills was left alone for good with 21000 in it (seen in game).
+    const Spot3 at = place_of(*who);
+    const double moved = flat(at, sent.at);
+    sent.at = at;
+    if (sent.orders > 0 && moved > 0.5 && S.clock - sent.from < 10) {
+        sent.next = S.clock + 1;
+        say(fmt("tills: the one at till %d is on their way, %.1f m further, %.1f m to go", till.second, moved, sent.places.empty() ? -1.0 : flat(at, sent.places.back())));
+        return;
+    }
+    int& told = sent.told[till.second];
+    if (told >= TIMES) { // given up only when no other till is left to empty: they may be gone by then
+        sent.next = S.clock + 1;
+        if (r.now || std::any_of(tills.begin(), tills.end(), [&](const Thing& one) { return one != till && (!r.crowded.count(one.second) || S.clock - r.crowded[one.second] > 1.5); })) {
+            if (told++ == TIMES)
+                say(fmt("tills: the one at till %d is still there, told %d times: the others first", till.second, TIMES));
+            return;
+        }
+        say(fmt("tills: the one at till %d won't leave, told %d times: that till is left alone", till.second, TIMES));
+        r.skipped.insert(till);
+        return;
+    }
+    told++;
+    if (sent.orders == 0) {
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {*who, true}); // or something else takes them off it
+        if (r.sent_off.size() == 1 && !speaks(my_ped) && !speaks(partner))
+            speak(my_ped, partner, WATCHING, false);
+    }
+    const auto place = place_to_cower(*who, my_ped, partner);
+    if (place)
+        sent.places.push_back(*place), follow_route(*who, *place);
+    else
+        call("TASK::TASK_FLEE_PED", "h,h,i32,i32->", {*who, partner, 5, 0});
+    sent.orders++, sent.next = S.clock + 3, sent.from = S.clock, sent.cowers = sent.strays = false;
+    say(fmt("tills: the one at till %d is sent off, time %d, %s", till.second, sent.orders, place ? fmt("to cower %.1f m away, %.1f m from the nearest till", flat(place_of(*who), *place), to_a_till(r.site, *place)).c_str() : "no place to cower in the store: away from here") + (debugging() ? who_is_it(*who) : ""));
+}
+// To a place on the floor at the till: the till itself is no place to walk to.
+static bool walk_to_till(Handle partner, int till)
+{
+    const auto stand = stand_for(partner, till_place(S.robbing->site, till));
+    if (!stand)
+        return false;
+    say(fmt("tills: a place at till %d, %.1f m to walk", till, flat(place_of(partner), *stand)));
+    walk_to(partner, *stand);
+    return true;
+}
+// The order the AI robbers get for a display case, for a till: it takes the money out (seen in game), but leaves the drawer closed. Twice,
+// then the one the cashiers get, which puts the bundles on the counter. What brought something is used from then on.
+static void empty_till(Handle partner, int till)
+{
+    Robbing& r = *S.robbing;
+    r.as_teller = r.own_way ? *r.own_way : r.tries >= 2 || r.visits[{TILL, till}] == 1;
+    r.till_words = fmt("Till %d: asked %s, try %d", till, r.as_teller ? "as a cashier" : "as a robber", r.tries + 1);
+    say(fmt("tills: your partner is told to empty till %d %s, %d in it", till, r.as_teller ? "as a cashier" : "as a robber", r.left));
+    call("TASK::_STUFF_ROBBERY_ITEM_FOR_PED", "h,i32,u32,i32,i32,h,h,u32,f32,b->", {partner, r.as_teller ? 1 : 2, r.site, TILL, till, Handle{}, Handle{}, r.as_teller ? EMPTIES[0] : 0u, r.as_teller ? 1.0 : pace(), false});
+}
+// A closed till (0) is open (1) after this event, or empty (2) when nothing is left in it (0x1247DD0). The game's scripts send it for a till.
+// Once they are at it, before the first bundle.
+static void open_till(Handle partner, int till)
+{
+    constexpr u32 OPENS = 0x53D142F1;
+    Robbing& r = *S.robbing;
+    const double way = flat(place_of(partner), till_place(r.site, till));
+    if (r.opened.count(till) || (r.grab == 0 && way > 1.1))
+        return;
+    r.opened.insert(till);
+    call("SCRIPT::_TRIGGER_ROBBERY_ITEM_EVENT", "u32,i32,i32,h,u32->", {r.site, TILL, till, partner, OPENS});
+    say(fmt("tills: the drawer of till %d is told to open, your partner is %.1f m from it, %s", till, way, r.grab ? "a grab has begun" : "before the first grab"));
+}
+static void came_out(int till, int many)
+{
+    Robbing& r = *S.robbing;
+    r.own_way = r.as_teller;
+    if (!r.as_teller) // or it looks as if somebody else empties it
+        S.tills[till].left = r.left - many;
+    const auto lies = std::count_if(S.loose.begin(), S.loose.end(), [&](const State::Loose& l) { return l.site == r.site && l.till == till; });
+    const std::string hand = r.grabbing.empty() || r.grabbing.front().empty() ? std::string("nothing known") : fmt("%08X", r.grabbing.front().front());
+    r.till_words = fmt("Till %d: %d came out %s, in their hand: %s", till, many, r.as_teller ? "as a cashier" : "as a robber", hand.c_str());
+    say(fmt("tills: till %d: %d came out %s, in their hand: %s, bundles lying there: %d, their bag: %.1f%%, tasks:%s", till, many, r.as_teller ? "as a cashier" : "as a robber", hand.c_str(), static_cast<int>(lies), percent(r.in_bag), r.way.c_str()));
+}
 static bool being_emptied(u32 site) // somebody told to is still at it
 {
     const Robbing& r = *S.robbing;
@@ -478,6 +651,9 @@ static void let_tellers_go()
     for (const auto& [till, told] : S.robbing->tellers)
         if (exists(told.who))
             call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {told.who, false});
+    for (const auto& [key, sent] : S.robbing->sent_off)
+        if (exists(sent.who))
+            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", {sent.who, false});
 }
 
 // Nothing lies there yet: close to the till that is being emptied, so that they are there when it does.

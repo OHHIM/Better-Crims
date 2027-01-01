@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.13
+
+The full release after 1.10.0. It has everything from the 1.12 test versions below. The settings show it as 1.13.0. Every feature is off until you turn it on.
+
+New since 1.10.0:
+
+- **The Crims page.** R2 in your partner's menu opens a page with the orders of this mod. The game's own orders stay where they were.
+- **Disable security.** Your partner switches off the alarm of a store and takes the tape of its cameras.
+- **Choose what to disable.** That order can open a page where you pick the alarm, the tape or the guards.
+- **Take out the guards.** Your partner takes about half of the guards in the room, warns them and shoots at an arm or a leg. A pink bar points to the guard and fills up until the shot.
+- **Unlock a door.** Your partner opens the locked door you look at with a snap gun or a screwdriver, and you finish the prompt.
+- **Stop at a locked door.** If the alarm or the tape is behind a locked door, your partner drops the order and a message tells you why.
+- **Sticky bomb on a door.** Your partner puts one of your sticky bombs on a door that needs explosives, and you blow it.
+- **Partner empties the tills.** They send people away from the tills, open the drawers and take half of one in a grab.
+- **Locked cars.** For the passenger seat your partner opens a locked car with a key cloner or a slim jim, and you finish the prompt.
+- **Pink glow** on what your partner goes for: guards, car, door, alarm, camera recorder, till, money or display case. Two switches, one for the guards and one for the rest.
+- **Together after a load**, by [kunaiss](https://github.com/kunaiss). If you saved with your partner next to you, they are there again when you load.
+- Messages in the style of the game's prompts, in pink.
+- **Hide text popups.** A switch that keeps those messages off your screen. You are still told when something broke or got lost.
+- A Debug tab with one switch for all logging.
+
+Changed since 1.10.0:
+
+- New buttons, all on the Crims page: Triangle to rob, Circle for the security, Cross for the passenger seat, Square for a door. If you chose your own, look at them again.
+- Passenger seat: your partner takes the car you stand at, also when someone sits in it.
+- People in the store stay where they are. Your partner walks through them, and ignores people who are knocked out. Only the tills are different: there they are sent away.
+- The mod works with VISE 1.2.5, and still with 0.9.9 or newer.
+
+Fixed since 1.12.60, the last test version:
+
+- First person: your partner's menu and the Crims page are in front of you, whichever way you look. Before, they were only there when you looked north.
+- First person: the mod took about 5 milliseconds of every frame. It is a fraction of one now.
+- Your partner no longer takes a detour to an alarm in the same room, and no longer walks around outside to reach display cases in a shop window.
+- The chosen guards are pink in focus mode too.
+- Your partner turns to a guard before aiming, and doesn't shoot without a clear line.
+- Your own gun doesn't fire while you do the prompt at a lock. If you leave the prompt, the order ends.
+- The palms on the settings page are there with frame generation on.
+- A finished key clone no longer shows Unlock cancelled.
+- Your partner no longer takes a piece of jewellery near a till for cash and gets stuck there.
+
+The last two fixes and Hide text popups passed the checks but haven't been tried in the game yet.
+
+Not tested for this release: VODKA, VCRR, Tequila and VisixHustler, VISE older than 1.2.0, and controllers other than PlayStation.
+
 ## 1.12.60 (test version)
 
 Everything since 1.12.27. Tested in Darner with VISE 1.2.0. The last changes to the guards (1.12.60) haven't been seen working in the game yet.
