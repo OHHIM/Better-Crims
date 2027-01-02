@@ -224,7 +224,7 @@ R3 is a click of the right stick.
 
 First person stays on when you stop aiming, until you click R3 again. Watch the clips: [aiming](docs/images/first-person-aiming.webp), [walking](docs/images/first-person-walking.webp).
 
-**Field of view.** A slider sets how wide you see in first person, from 60 to 120 degrees. 84 is the game's own. Zooming in while you aim stays as strong as it was. If you set a first person field of view in VODKA or Larp-More-Better, the mod uses that one until you move the slider.
+**Field of view.** A slider sets how wide you see in first person, from 60 to 120 degrees. 84 is the game's own. Zooming in while you aim stays as strong as it was. If you set a first person field of view in VODKA or Larp-More-Better, the mod uses that one until you move the slider. In CNF 2.0, leave its own field of view at 1: with any other number this slider does nothing.
 
 If your launcher holds the game in first person by itself, R3 can't take you out of it. The mod tells you when that happens. In VODKA the key for that is F7.
 
@@ -255,10 +255,10 @@ The Crims page can only go on L2, R2, L3 or R3, because the other buttons alread
 
 ## Install
 
-You need GTA VI, Xbox build 1.0.2.1, on PC and [VISE](https://github.com/letilav0/VISE), 0.9.9 or newer. This version is tested with VISE 1.2.5 in Darner.
+You need GTA VI, Xbox build 1.0.2.1, on PC and [VISE](https://github.com/letilav0/VISE), 0.9.9 or newer. CNF 2.0 needs VISE 1.3.0. Version 1.13 is tested with VISE 1.2.5 in Darner, and nothing is tested in CNF 2.0 yet.
 
 1. Close the game.
-2. Download `better_crims.asi` from the [releases page](https://github.com/OHHIM/Better-Crims/releases) and put it in the `plugins` folder. With VODKA that is the one of the launcher, with Darner the one next to `darner.exe`, with VCRR the one in `bin`. In Tequila the folder is called `mods`.
+2. Download `better_crims.asi` from the [releases page](https://github.com/OHHIM/Better-Crims/releases) and put it in the `plugins` folder. With VODKA that is the one of the launcher, with Darner the one next to `darner.exe`, with VCRR and CNF 2.0 the one in `bin`. In Tequila the folder is called `mods`.
 3. Start the game and [set it up](#set-it-up). Until you do, the mod does nothing for your partner.
 
 To update, close the game and replace `better_crims.asi`. Your settings are kept.
@@ -295,7 +295,7 @@ Your choices are kept when you close the game and when you update the mod. Same 
 - If a chair is in front of a display case, your partner may take the loot without breaking the glass.
 - If you aim near a safehouse in first person, the gun can sit in the wrong place. Third person is fine there.
 - Disable security: if your partner stands still, wait a few seconds. They try again from another spot.
-- I tested this version in Darner with a PlayStation controller, and older ones in VODKA. In Darner the mod reads that controller itself. A player confirmed that the buttons work in Tequila. The button pictures are untested on other controllers.
+- I tested version 1.13 in Darner with a PlayStation controller, and older ones in VODKA. In Darner the mod reads that controller itself. A player confirmed that the buttons work in Tequila. The button pictures are untested on other controllers.
 - If something goes wrong, turn on Debugging on the tab Debug, do it again and send me your `crims.log`. Without Debugging there is almost nothing in it. In a store, End then shows what your partner is doing.
 - The log, `crims.log`, is in the `plugins` folder. It is new at every start; the one before is `crims.old.log`. After a crash, copy it before you start the game twice.
 - First person is 1 to 3 frames a second slower than third person. That is the game's own: I measured the same without the mod.

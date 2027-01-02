@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.1
+
+A hotfix for CNF 2.0 (`cnf.exe`). On other launchers nothing changes.
+
+- Together after a load switched itself off on CNF 2.0. That launcher replaces one of the game's functions with its own, and the mod took it for another version of the game.
+- The rest of the mod uses none of the functions that CNF 2.0 replaces, so it needed no change.
+
+It passed the checks but hasn't been tried in the game on CNF 2.0 yet. CNF 2.0 needs VISE 1.3.0.
+
 ## 1.13
 
 The full release after 1.10.0. It has everything from the 1.12 test versions below. The settings show it as 1.13.0. Every feature is off until you turn it on.

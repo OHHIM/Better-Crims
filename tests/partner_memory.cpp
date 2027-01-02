@@ -79,7 +79,7 @@ void apart_() { W.active = W.group = false; W.tx = W.px + 9000; run(4); }
 bool near() { return W.active && W.group && !W.hidden && !W.frozen && std::fabs(W.tx - W.px) < 6; }
 int bad; void check(bool ok, const char* t) { printf("%s %s\n", ok ? "ok  " : "FAIL", t); bad += !ok; }
 void jump(u32 rva, void* to) { u8 c[12] = {0x48, 0xB8}; memcpy(c + 2, &to, 8); c[10] = 0xFF; c[11] = 0xE0; memcpy(img + rva, c, 12); }
-void again(bool other = false) { for (auto& c : kChecks) memcpy(img + c.rva, c.bytes, 16); if (other) img[kSaveStart] ^= 1; want = true; keep_up(&H, "C:/x/", true, false, 0); jump(kEntity, (void*)f_entity); jump(kLists, (void*)f_lists); jump(kStrike, (void*)f_strike); jump(kBlockRow, (void*)f_block); jump(kTriggerRow, (void*)f_trigger); jump(kLock, (void*)f_lock); jump(kUnlock, (void*)f_unlock); } // the pretend game has code of its own there
+void again(bool other = false, void (*change)() = nullptr) { for (auto& c : kChecks) memcpy(img + c.rva, c.bytes, 16); if (other) img[kSaveStart] ^= 1; if (change) change(); want = true; keep_up(&H, "C:/x/", true, false, 0); jump(kEntity, (void*)f_entity); jump(kLists, (void*)f_lists); jump(kStrike, (void*)f_strike); jump(kBlockRow, (void*)f_block); jump(kTriggerRow, (void*)f_trigger); jump(kLock, (void*)f_lock); jump(kUnlock, (void*)f_unlock); } // the pretend game has code of its own there
 int main()
 {
     img = (u8*)mmap(nullptr, 0xB100000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -126,6 +126,10 @@ int main()
     want = false; run(1); again(); put(library + 0x1B04, 1u); f_block(library, 0x777); apart_(); check(!blocked(0x777) && blocked(0x42), "Meet Up that an earlier start had hidden comes back");
     load(3); run(40, 1); check(near(), "and the next load works");
     want = false; run(1); LOG.clear(); again(true); run(1); check(!g_started && hooks == 0 && logged("another version of the game"), "other code there: left alone");
+    // CNF 2.0 puts a jump to a lock of its own over the first 5 bytes of the game's (read from cnf.exe ee424ca0e9 and VISE 1.3.0)
+    want = false; run(1); LOG.clear(); again(false, [] { const u8 e9[] = {0xE9, 0x11, 0x22, 0x33, 0x04}; memcpy(img + kLock, e9, 5); }); run(1); check(g_started && hooks == 2 && !logged("does nothing"), "the launcher's own lock (CNF 2.0): works there too");
+    want = false; run(1); LOG.clear(); again(false, [] { img[kLock] = 0xE9, img[kLock + 9] ^= 1; }); run(1); check(!g_started && hooks == 0, "a jump there and other code behind it: left alone");
+    want = false; run(1); LOG.clear(); again(false, [] { img[kSaveStart] = 0xE9; }); run(1); check(!g_started && hooks == 0, "a jump anywhere else: left alone");
     check(!locked, "every lock is given back");
     printf("%d failed\n", bad); return bad != 0;
 }

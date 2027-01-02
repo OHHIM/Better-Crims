@@ -725,6 +725,13 @@ void stop()
     g_save_hook = {}, g_load_hook = {};
 }
 
+// Is the game's own code there? For the lock a launcher's is fine as well: CNF 2.0 puts a jump to its own over the first 5 bytes. It is
+// only called here, never changed.
+bool as_it_was(const Check& c, const u8* now)
+{
+    return memcmp(now, c.bytes, sizeof c.bytes) == 0 || (c.rva == kLock && now[0] == 0xE9 && memcmp(now + 5, c.bytes + 5, sizeof c.bytes - 5) == 0);
+}
+
 // Why not, or nothing when it runs.
 std::string start(const vise_host_api_v1* host, const std::string& folder)
 {
@@ -740,7 +747,7 @@ std::string start(const vise_host_api_v1* host, const std::string& folder)
     g_base = reinterpret_cast<u8*>(image.base_address);
     for (const auto& c : kChecks) {
         u8 now[sizeof c.bytes];
-        if (!peek(g_base + c.rva, now, sizeof now) || memcmp(now, c.bytes, sizeof now)) return "another version of the game, or another plugin already changes it";
+        if (!peek(g_base + c.rva, now, sizeof now) || !as_it_was(c, now)) return "another version of the game, or another plugin already changes it";
     }
     if (folder.size() + 32 > sizeof g_ini) return "the folder's name is too long";
     snprintf(g_ini, sizeof g_ini, "%sbetter_crims_saves.ini", folder.c_str());
